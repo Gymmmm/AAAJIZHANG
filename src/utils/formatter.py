@@ -93,8 +93,8 @@ class Formatter:
 
         # 限制显示条数
         if display_limit > 0:
-            deposits = deposits[-display_limit:]
-            withdraws = withdraws[-display_limit:]
+            deposits = deposits[:display_limit]
+            withdraws = withdraws[:getattr(group, "withdraw_display_count", display_limit)]
 
         lines = []
 
@@ -158,7 +158,10 @@ class Formatter:
         lines.append("")
         lines.append(f"应下发：{total(should_pay_usdt)} USDT")
         lines.append(f"已下发：{total(withdraw_usdt)} USDT")
-        unpaid_usdt = should_pay_usdt - withdraw_usdt
+        opening = getattr(group, 'opening_usdt', None)
+        if opening is not None:
+            lines.append(f"上期结转：{total(opening)} USDT")
+        unpaid_usdt = should_pay_usdt - withdraw_usdt + float(opening or 0)
         lines.append(f"未下发：{total(unpaid_usdt)} USDT")
 
         return "\n".join(lines)

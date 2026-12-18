@@ -28,7 +28,7 @@ class CommandParser:
         elif suffix == 'R':
             currency = 'CNY'
         else:
-            currency = 'CNY'  # 默认 CNY
+            currency = 'USDT' if withdraw else 'CNY'
         if amount <= 0 or amount >= Decimal('1000000000000'):
             raise ValueError('金额必须大于 0，且小于一万亿元。')
         quantum = Decimal('0.000001') if currency == 'USDT' else Decimal('0.01')

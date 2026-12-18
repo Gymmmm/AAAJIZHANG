@@ -66,7 +66,7 @@ async def _record(update, context, kind, correction=False):
                 else:
                     rate = group.exchange_rate
 
-            fee = effective('fee_rate') if kind != 'storage' else Decimal(0)
+            fee = effective('fee_rate') if kind == 'deposit' else (info.get('fee_rate') or Decimal(0))
             trans = await BillingService.create_transaction(db=db, group_id=gid,
                 user_id=target.id, username=target.username, first_name=target.first_name,
                 operator_id=user.id, operator_username=user.username, operator_first_name=user.first_name,
@@ -163,6 +163,7 @@ async def _show(update, context, history=False, personal=False):
 
         # 主要账单显示使用经典格式（好旺/汇旺风格）
         if not personal and not history:
+            group.opening_usdt = await opening_balance(db,group)
             summary_data = Calculator.calculate_summary(rows)
             # display_count=0 表示模式3（仅汇总），>0 表示最近N笔，其他默认全部
             if group.deposit_display_count == 0:
@@ -274,3 +275,77 @@ async def save_bills(update, context):
         await update.message.reply_text(Formatter.format_summary(summary, f'账期 #{period.id} 已保存') +
                                        '\n\n本期重新计账；历史记录可查，可导出。')
 
+
+
+async def calendar_report(update, context):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    from config import config
+    zone = ZoneInfo(config.TIMEZONE)
+    today = datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    key = update.message.text
+    start, end = today, today + timedelta(days=1)
+    if key == '昨日账单':
+        start, end = today - timedelta(days=1), today
+    elif key in ('月报', '本月账单', '上月账单'):
+        start = today.replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1)
+        if key == '上月账单':
+            start, end = (start - timedelta(days=1)).replace(day=1), start
+
+    def utc(dt):
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+    gid = update.effective_chat.id
+    async for db in get_db():
+        group = (await db.execute(select(Group).where(Group.group_id == gid))).scalar_one_or_none()
+        if not group:
+            return await update.message.reply_text('请管理员先发送「开始」。')
+        rows = await BillingService.get_transactions(db, gid, start_date=utc(start), end_date=utc(end))
+        group.deposit_style = await load_style(db, context.bot.id, gid)
+        totals = Calculator.calculate_summary(rows)
+        body = Formatter.format_classic_bill(rows, totals, group,
+                                            display_limit=0 if end-start == timedelta(days=1) else -1)
+        body += f"\n手续费净额：{totals['total_fee']:.2f} 元"
+        await reply_chunks(update.message, f'{key} · {start:%Y-%m-%d} 至 {end-timedelta(days=1):%Y-%m-%d}\n{body}')
+
+
+async def toggle_carry(update, context):
+    from datetime import datetime, timezone
+    from ..models import SystemConfig, LedgerAudit
+    from .operator import require_manager
+    if not await require_manager(update, context):
+        return
+    gid = update.effective_chat.id
+    enabled = update.message.text == '开启结转'
+    async for db in get_db():
+        group = await db.scalar(select(Group).where(Group.group_id == gid))
+        if not group:
+            return await update.message.reply_text('请管理员先发送「开始」。')
+        key = f'carry:{gid}'
+        cfg = await db.scalar(select(SystemConfig).where(SystemConfig.key == key))
+        if not cfg:
+            cfg = SystemConfig(key=key, value='', is_public=False)
+            db.add(cfg)
+        if enabled and not cfg.value:
+            cfg.value = BillingService.period_start(group, datetime.now(timezone.utc).replace(tzinfo=None)).isoformat()
+        elif not enabled:
+            cfg.value = ''
+        db.add(LedgerAudit(group_id=gid,actor_id=update.effective_user.id,action='carry_config',detail=cfg.value))
+        await db.commit()
+        await update.message.reply_text('已开启结转，从本期开始累计未下发金额。' if enabled else '已关闭结转，只显示本期金额。')
+
+
+async def opening_balance(db, group):
+    from datetime import datetime
+    from ..models import SystemConfig
+    from ..utils.deposit_style import deposit_usdt
+    from decimal import ROUND_HALF_UP
+    since = await db.scalar(select(SystemConfig.value).where(SystemConfig.key == f'carry:{group.group_id}'))
+    if not since:
+        return None
+    rows = await BillingService.get_transactions(db,group.group_id,start_date=datetime.fromisoformat(since),
+                                                  end_date=BillingService.period_start(group))
+    due = sum((deposit_usdt(t) for t in rows if t.transaction_type=='deposit'),Decimal(0))
+    paid = Calculator.calculate_summary(rows)['withdraw_amount']
+    return due.quantize(Decimal('0.01'),rounding=ROUND_HALF_UP)-paid

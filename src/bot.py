@@ -37,6 +37,8 @@ class AccountingBot:
 
     async def post_init(self, application: Application):
         """应用初始化后的操作"""
+        from telegram import BotCommand
+        await application.bot.set_my_commands([BotCommand("start", "记账菜单"), BotCommand("help", "使用说明"), BotCommand("my", "我的账单")])
         operator.permission_bot = application.bot
         # 初始化数据库
         await init_db()
@@ -62,13 +64,16 @@ class AccountingBot:
     def setup_handlers(self, application: Application):
         """设置命令处理器"""
 
+        application.add_handler(MessageHandler(filters.ChatType.PRIVATE, basic.private_menu), group=-3)
+        application.add_handler(MessageHandler(filters.Regex(r'^(昨日账单|今日账单|本月账单|上月账单|日报|月报)$'), billing.calendar_report))
+        application.add_handler(MessageHandler(filters.Regex(r'^(开启结转|关闭结转)$'), billing.toggle_carry))
         application.add_handler(MessageHandler(filters.ALL, remember_update), group=-1)
         application.add_handler(MessageHandler(filters.Regex(r'^(撤销|撤销恢复|恢复)$'), billing.revoke_record))
         application.add_handler(MessageHandler(filters.Regex(r'^(-\d|下发-\d)'), billing.handle_correction))
-        application.add_handler(MessageHandler(filters.Regex(r'^(导出账单|导出Excel)$'), reports.export_bills))
+        application.add_handler(MessageHandler(filters.Regex(r'^(导出|导出账单|导出Excel)$'), reports.export_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^网页账单$'), reports.web_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^删除全局操作人'), operator.remove_global_operator))
-        application.add_handler(MessageHandler(filters.Regex(r'^(查账单.+|账单)$'), billing.show_my_bills))
+        application.add_handler(MessageHandler(filters.Regex(r'^(查账单.+|我的账单)$'), billing.show_my_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^(删除全部账单|清除全部账单|清除今日账单)$'), billing.delete_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^关闭日切$'), settings.set_day_cut_time))
         application.add_handler(MessageHandler(filters.TEXT & filters.REPLY, deposit_style.receive_template), group=-2)
@@ -84,7 +89,6 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^下课$'), basic.mute_group))
 
         # 管理员权限控制
-        application.add_handler(MessageHandler(filters.Regex(r'^(开通群组|白名单|取消白名单)'), basic.set_group_access))
 
         # 操作人管理
         application.add_handler(MessageHandler(filters.Regex(r'^添加操作[人员]'), operator.add_operator))
@@ -107,7 +111,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^余额[+-]\d+'), billing.handle_balance))
 
         # 账单查询
-        application.add_handler(MessageHandler(filters.Regex(r'^(显示账单|\+0)$'), billing.show_bills))
+        application.add_handler(MessageHandler(filters.Regex(r'^(账单|显示账单|\+0)$'), billing.show_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^全部账单$'), billing.show_all_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^账单汇总$'), billing.show_summary))
         application.add_handler(CommandHandler("my", billing.show_my_bills))
@@ -116,7 +120,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^撤销入款$'), billing.revoke_deposit))
         application.add_handler(MessageHandler(filters.Regex(r'^撤销下发$'), billing.revoke_withdraw))
         application.add_handler(MessageHandler(filters.Regex(r'^删除账单$'), billing.delete_bills))
-        application.add_handler(MessageHandler(filters.Regex(r'^保存账单$'), billing.save_bills))
+        application.add_handler(MessageHandler(filters.Regex(r'^(结账|保存账单)$'), billing.save_bills))
 
         # 参数设置
         application.add_handler(MessageHandler(filters.Regex(r'^设置汇率'), settings.set_exchange_rate))
@@ -138,20 +142,12 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^设置日切'), settings.set_day_cut_time))
         application.add_handler(MessageHandler(filters.Regex(r'^群组配置$'), settings.show_group_config))
 
-        # 下发地址
-        application.add_handler(MessageHandler(filters.Regex(r'^设置下发地址'), settings.set_withdraw_address))
-        application.add_handler(MessageHandler(filters.Regex(r'^下发地址$'), settings.show_withdraw_address))
 
         # 查询功能
         application.add_handler(MessageHandler(filters.Regex(r'^h0$'), query.query_huobi_price))
         application.add_handler(MessageHandler(filters.Regex(r'^z0$'), query.query_okex_price))
-        application.add_handler(MessageHandler(filters.Regex(r'^T[A-Za-z0-9]{33}$'), query.query_trc20_address))
-        application.add_handler(MessageHandler(filters.Regex(r'^查U记录'), query.query_trc20_transactions))
         application.add_handler(MessageHandler(filters.Regex(r'^法币汇率'), query.query_fiat_rate))
-        application.add_handler(MessageHandler(filters.Regex(r'^两地距离'), query.query_distance))
         application.add_handler(MessageHandler(filters.Regex(r'^计算.+'), query.calculate_expression))
-        application.add_handler(MessageHandler(filters.Regex(r'^(黄金价格|黄金)$'), query.query_gold_price))
-        application.add_handler(MessageHandler(filters.Regex(r'^(查)?\d{17}[\dXx]$'), query.query_id_card))
 
         # 团队功能
         application.add_handler(MessageHandler(filters.Regex(r'^创建团队'), team.create_team))
@@ -159,8 +155,6 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^归档团队'), team.archive_team))
 
         # 辅助功能
-        application.add_handler(MessageHandler(filters.Regex(r'^通知所有人$'), query.mention_all))
-        application.add_handler(MessageHandler(filters.Regex(r'^群发广播'), query.broadcast_message))
         application.add_handler(MessageHandler(filters.Regex(r'^设置分组'), query.set_group_tag))
         application.add_handler(MessageHandler(filters.Regex(r'^(设置代收|设置代付)$'), query.set_business_mode))
         application.add_handler(MessageHandler(filters.Regex(r'^拉停$'), query.stop_trading))
@@ -202,7 +196,7 @@ class AccountingBot:
 
         # 运行机器人
         logger.info("Starting bot...")
-        self.application.run_polling(allowed_updates=Update.ALL_TYPES)
+        self.application.run_polling(allowed_updates=["message", "callback_query"])
 
 
 def main():

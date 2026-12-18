@@ -28,27 +28,22 @@ async def start_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
         group = result.scalar_one_or_none()
 
         if not group:
-            # 创建新群组，自动给 1 天免费试用
-            now = datetime.utcnow()
             group = Group(
                 group_id=chat_id,
                 group_name=chat_title,
                 group_type=update.effective_chat.type,
                 is_active=True,
-                trial_expires=now + timedelta(days=1)
             )
             from config import config
             group.exchange_rate = config.DEFAULT_EXCHANGE_RATE
             group.fee_rate = config.DEFAULT_FEE_RATE
             db.add(group)
-            trial_msg = f"\n🎉 免费试用 1 天，到期时间：{(now + timedelta(days=1)).strftime('%m-%d %H:%M')} UTC"
         else:
             group.is_active = True
-            trial_msg = ""
 
         await db.commit()
 
-        await update.message.reply_text(f"✅ 记账功能已开启{trial_msg}")
+        await update.message.reply_text("✅ 记账已开启。入款默认人民币，下发默认 USDT。发送「账单」查看汇总。")
 
 
 async def stop_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -201,7 +196,7 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message:
         return
 
-    help_text = """📚 记账助手操作说明,支持功能定制
+    help_text = """📚 群组记账助手
 📄 操作人权限说明
 
 上课下课 ▫️ 上课 / 下课（管理员操作，机器人需有禁言权限）
@@ -240,11 +235,17 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 记账入账▫️+10000/7.8
 代付减账▫️-10000
 代付减账▫️-10000/7.8
-下发回分▫️下发5000
+下发 USDT▫️下发5000
+下发人民币▫️下发5000r
+昨日明细▫️昨日账单
+本月汇总▫️本月账单
+封存本期▫️结账
+累计未下发▫️开启结转
+只看本期▫️关闭结转
 撤销上一笔入款 ▫️ 撤销入款
 撤销上一笔出款▫️撤销下发
 删除账单▫️删除账单
-总账单▫️ 显示账单
+总账单▫️账单
 删除全部账单▫️删除全部账单
 上课▫️上课 (解除群禁言需管理员)
 下课▫️下课 (群禁言群组需管理员)
@@ -263,12 +264,6 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 删除所有人操作员▫️取消全员
 查询汇率▫️z0 (默认欧易)
 火币汇率▫️h0
-查U余额▫️直接发送TRC20地址
-查U交易▫️查U记录
-查身份证▫️查4205041990****
-距离▫️两地距离 北京-上海
-群发广播▫️群发广播 内容
-艾特群员▫️通知所有人
 开启群切账▫️设置日切时间06:00
 关闭群切账▫️关闭日切
 设置入款条数▫️设置入款条数5
@@ -290,7 +285,6 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 归档团队▫️归档团队xx
 导出账单▫️导出账单
 网页账单▫️网页账单
-黄金价格▫️黄金价格
 法币汇率▫️法币汇率CNY
 设置代收▫️设置代收
 设置代付▫️设置代付
@@ -311,3 +305,21 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(escape(line))
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
+
+
+async def private_menu(update, context):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    from telegram.ext import ApplicationHandlerStop
+    msg = update.message
+    if msg and msg.text:
+        if msg.text.split('@')[0] in ('/help', '帮助'):
+            await show_help(update, context)
+        else:
+            await msg.reply_text(
+                '📝 群组记账助手\n\n把我加入群聊，管理员发送「开始」。\n'
+                '入款 +1000，转出记为 下发100。\n'
+                '群里发送「账单」「昨日账单」「本月账单」或「导出」。\n'
+                '每个群独立记账。私聊发送 /help 查看全部指令。',
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    '添加到群组', url=f'https://t.me/{context.bot.username}?startgroup=ledger')]]))
+    raise ApplicationHandlerStop

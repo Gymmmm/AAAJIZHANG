@@ -6,7 +6,8 @@ from typing import Optional
 from dotenv import load_dotenv
 
 # 加载环境变量
-load_dotenv()
+if os.getenv("GYM_LEDGER_LOCAL") != "1":
+    load_dotenv()
 
 
 class Config:
