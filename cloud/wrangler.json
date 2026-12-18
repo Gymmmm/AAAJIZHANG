@@ -1,0 +1,14 @@
+{
+  "name": "gymmmm-ledger",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gymmmm-ledger-db",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}

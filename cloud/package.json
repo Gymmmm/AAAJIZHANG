@@ -1,0 +1,16 @@
+{
+  "name": "gymmmm-ledger",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test.mjs",
+    "check": "wrangler deploy --dry-run",
+    "deploy": "node deploy.mjs"
+  },
+  "dependencies": {
+    "fflate": "0.8.4"
+  },
+  "devDependencies": {
+    "wrangler": "4.176.0"
+  }
+}
