@@ -8,7 +8,12 @@
     {
       "binding": "DB",
       "database_name": "gymmmm-ledger-db",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "2950afe1-3ae4-443f-9be7-59dd98da7c25"
     }
-  ]
+  ],
+  "triggers": {
+    "crons": [
+      "* * * * *"
+    ]
+  }
 }

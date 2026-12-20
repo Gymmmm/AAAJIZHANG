@@ -111,10 +111,85 @@ export async function file(e, id, name, bytes, caption = "") {
   body.set("document", new Blob([bytes]), name);
   return telegram(e, "sendDocument", body);
 }
+// Dashboard-only installation. CLI deployments supply their own HOOK_SECRET.
+async function configure(env, table, install) {
+  if (env.HOOK_SECRET) return env;
+  const flow = table === "watch";
+  const token = (flow ? env.FLOW_BOT_TOKEN : env.LEDGER_BOT_TOKEN)?.trim();
+  if (!token || !/^\d+:[A-Za-z0-9_-]{25,}$/.test(token)) return null;
+  const url =
+    "https://gymmmm-" +
+    (flow ? "flow" : "ledger") +
+    ".gymmmmm913.workers.dev/telegram";
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode("telegram-v1:" + url + ":" + token),
+  );
+  const secret = Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  const e = {
+    DB: env.DB,
+    BOT_TOKEN: token,
+    HOOK_SECRET: secret,
+    TRONGRID_API_KEY: env.TRONGRID_API_KEY,
+  };
+  if (!install) return e;
+  const id = token.split(":")[0];
+  await sql(
+    e,
+    "CREATE TABLE IF NOT EXISTS bot_setup(id TEXT PRIMARY KEY,username TEXT NOT NULL)",
+  ).run();
+  if (await sql(e, "SELECT 1 FROM bot_setup WHERE id=?", id).first()) return e;
+  const me = await telegram(e, "getMe", {});
+  if (String(me.id) !== id || !me.is_bot) throw Error("Invalid bot");
+  const old = await telegram(e, "getWebhookInfo", {});
+  if (old.url && old.url !== url) throw Error("Existing webhook needs review");
+  await telegram(e, "setWebhook", {
+    url,
+    secret_token: secret,
+    allowed_updates: ["message", "callback_query"],
+    max_connections: 1,
+    drop_pending_updates: false,
+  });
+  if ((await telegram(e, "getWebhookInfo", {})).url !== url)
+    throw Error("Webhook not verified");
+  await telegram(e, "setMyCommands", {
+    commands: flow
+      ? [
+          { command: "start", description: "流水通知" },
+          { command: "myaddress", description: "我的地址" },
+          { command: "bind", description: "添加监控" },
+        ]
+      : [
+          { command: "start", description: "开始记账" },
+          { command: "help", description: "使用说明" },
+        ],
+  });
+  await sql(
+    e,
+    "INSERT OR REPLACE INTO bot_setup VALUES(?,?)",
+    id,
+    me.username,
+  ).run();
+  return e;
+}
+
 export function worker(handle, cron, table) {
   return {
     async fetch(req, e) {
       const path = new URL(req.url).pathname;
+      const active = await configure(e, table, false);
+      if (!active) {
+        if (path === "/health") {
+          await sql(e, "SELECT 1 FROM " + table + " LIMIT 1").first();
+          return new Response("database ready, token required", {
+            status: 503,
+          });
+        }
+        return new Response("Forbidden", { status: 403 });
+      }
+      e = active;
       if (req.method === "GET" && path === "/health") {
         await sql(e, "SELECT 1 FROM " + table + " LIMIT 1").first();
         return new Response(
@@ -154,7 +229,8 @@ export function worker(handle, cron, table) {
       }
     },
     async scheduled(event, e) {
-      await cron(e, event.scheduledTime);
+      const active = await configure(e, table, true);
+      if (active) await cron(active, event.scheduledTime);
     },
   };
 }
