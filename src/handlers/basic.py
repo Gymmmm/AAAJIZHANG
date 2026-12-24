@@ -43,7 +43,7 @@ async def start_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await db.commit()
 
-        await update.message.reply_text("✅ 记账已开启。入款默认人民币，下发默认 USDT。发送「账单」查看汇总。")
+        await update.message.reply_text("✅ 记账已开启。入款默认人民币，下发默认 USDT。发送「账单」查看汇总。群组同步独立运行。")
 
 
 async def stop_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -64,9 +64,9 @@ async def stop_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if group:
             group.is_active = False
             await db.commit()
-            await update.message.reply_text("⛔ 记账功能已停止")
+            await update.message.reply_text("⛔ 记账功能已停止，其他群组功能不受影响。")
         else:
-            await update.message.reply_text("❌ 未找到群组配置")
+            await update.message.reply_text("当前群记账未开启，其他群组功能不受影响。")
 
 
 async def mute_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -280,6 +280,15 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 置顶关闭▫️置顶关闭
 
 入款样式 ▫️ 入款样式
+
+🔗 双群联动
+绑定群组▫️绑定群组（另一个群发送绑定群组 + 绑定码）
+同步指定消息▫️回复消息发送 同步
+同步删卡回复▫️回复已关联消息发送 删卡（仅同步回复，不删除）
+开启同步▫️开启同步
+关闭同步▫️关闭同步
+同步状态▫️同步状态
+解绑同步▫️解绑同步
 
 3️⃣ 团队与导出
 创建团队▫️创建团队xx

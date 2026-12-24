@@ -15,7 +15,7 @@ from telegram.ext import (
 from config import config
 from .models import init_db, close_db
 from .services.schedule_service import ScheduleService
-from .handlers import basic, operator, billing, settings, query, reports, team, deposit_style
+from .handlers import basic, operator, billing, settings, query, reports, team, deposit_style, group_sync
 from .services.identity import remember_update
 
 # 配置日志
@@ -79,12 +79,16 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.TEXT & filters.REPLY, deposit_style.receive_template), group=-2)
         application.add_handler(CallbackQueryHandler(deposit_style.choose_style, pattern=r'^depstyle:'))
         application.add_handler(MessageHandler(filters.Regex(r'^(入款样式|入款账单样式|入款账单样式配置)$'), deposit_style.show_style))
+        # Independent cross-group coordination (does not require billing enabled).
+        application.add_handler(MessageHandler(filters.Regex(r'^(?:绑定群组(?:\s+[A-Za-z0-9]+)?|同步状态|开启同步|关闭同步|解绑同步)$'), group_sync.manage_sync))
+        application.add_handler(MessageHandler(filters.Regex(r'^同步$'), group_sync.sync_message))
+        application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
         # 基础命令
         application.add_handler(CommandHandler("start", basic.start_billing))
         application.add_handler(CommandHandler("help", basic.show_help))
         application.add_handler(MessageHandler(filters.Regex(r'^帮助$'), basic.show_help))
-        application.add_handler(MessageHandler(filters.Regex(r'^开始$'), basic.start_billing))
-        application.add_handler(MessageHandler(filters.Regex(r'^停止$'), basic.stop_billing))
+        application.add_handler(MessageHandler(filters.Regex(r'^(开始|开启记账|开始记账)$'), basic.start_billing))
+        application.add_handler(MessageHandler(filters.Regex(r'^(停止|停止记账|关闭记账)$'), basic.stop_billing))
         application.add_handler(MessageHandler(filters.Regex(r'^上课$'), basic.unmute_group))
         application.add_handler(MessageHandler(filters.Regex(r'^下课$'), basic.mute_group))
 
