@@ -1,1 +1,1 @@
-$(cat /tmp/worker_fixed.mjs)
+PLACEHOLDER_WILL_REPLACE
