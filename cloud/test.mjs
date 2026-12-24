@@ -148,3 +148,23 @@ test("market fee fraction and explicit payout units",()=>{
  assert.equal(parse("下发1000r",b).currency,"U");
  assert.equal(parse("下发1000",b).currency,"R");
 });
+test("Chinese start, deposit, payout and operator commands with whitespace",async()=>{
+ const e=env();mock();
+ const person={id:40,first_name:"张三",username:"zhang"};
+ for(const [i,t] of [" 开始 "," +100 "," 下发100 "].entries())assert.equal((await request(e,message(t,i+1))).status,200);
+ assert.equal(e.db.prepare("SELECT COUNT(*) n FROM entries").get().n,2);
+ await request(e,{...message(" 添加操作人 ",4),reply_to_message:{...message("hi",99),from:person}});
+ assert.equal(e.db.prepare("SELECT uid FROM staff").get().uid,40);
+ await request(e,message("删除账单",5));await request(e,message("确认删除",6));
+ assert.equal(e.db.prepare("SELECT COUNT(*) n FROM entries WHERE void=1").get().n,2);
+});
+test("z0 uses OKX fallback and caches successful response",async()=>{
+ const e=env();mock();await request(e,message("开始",1));
+ const original=global.fetch;let calls=0;
+ global.fetch=async(url,opts)=>{
+   if(url.includes("www.okx.com")){calls++;return Response.json(url.includes("index-tickers")?{data:[{idxPx:"7.25"}]}:{data:[]});}
+   return original(url,opts);
+ };
+ await request(e,message("z0",2));assert.match(sent.at(-1).text,/欧易 USDT\/CNY：7.25/);
+ await request(e,message("z0",3));assert.equal(calls,2);
+});

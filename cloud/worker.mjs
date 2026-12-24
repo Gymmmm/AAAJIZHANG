@@ -25,7 +25,6 @@ function scaled(s, d = 6) {
   if (f.length > d) throw Error();
   return Number(a + f.padEnd(d, "0"));
 }
-
 // Simple in-memory rate cache (isolate lifetime, 30s buckets)
 const rateCache = new Map();
 async function cachedLivePrice(source) {
@@ -41,7 +40,7 @@ export function parse(t, b) {
   let deposit = t.match(/^P([+-]\d+(?:\.\d+)?)(?:\s+(.+))?$/i);
   if (deposit) { const original = scaled(deposit[1].slice(1)) * (deposit[1][0] === "-" ? -1 : 1); if (!original) throw Error(); return {kind:"寄存",currency:"U",original,rate:b.rate,fee:0,net:original,note:deposit[2] || ""}; }
   let m = t.match(
-    /^( 下发)?([+-]?)(\d+(?:\.\d+)?)([uUrR]?)(?:\/([\d.]+))?(?:\*(-?[\d.]+)%?)?(?:\s+(.+))?$/,
+    /^(下发)?([+-]?)(\d+(?:\.\d+)?)([uUrR]?)(?:\/([\d.]+))?(?:\*(-?[\d.]+)%?)?(?:\s+(.+))?$/,
   );
   if (!m || (!m[1] && !m[2])) return null;
   let [, out, sign, value, unit, rate, fee, note = ""] = m;
@@ -156,7 +155,7 @@ export async function handle(e, m) {
     return reply(help);
   await remember(e,id,m.from); await remember(e,id,m.reply_to_message?.from);
   if (
-    !/^( 开始|停止|设置|开启|关闭|取消全员|h0$|z0$|法币汇率|上课|下课|市场指令模式|旧指令模式|双币模式|单币模式|纯净模式|显示回复人|显示入账人|简洁模式|记账置顶|置顶关闭|显示全局操作人|添加全局操作人|删除全局操作人|费汇配置|删除.+配置|创建团队|团队列表|归档团队|移出团队|团队账单|查账单|\/我|寄存|P[+-]|删除账单|删除全部账单|确认删除|下发地址|网页账单|计算|添加操作人|删除操作人|显示操作人|结账|保存账单|入款样式|[+-]\d|下发-?\d|撤销|恢复|导出|显示账单|账单|昨日账单|今日账单|本月账单|上月账单|全部账单|日报|月报)/.test(
+    !/^(开始|停止|设置|开启|关闭|取消全员|h0$|z0$|法币汇率|上课|下课|市场指令模式|旧指令模式|双币模式|单币模式|纯净模式|显示回复人|显示入账人|简洁模式|记账置顶|置顶关闭|显示全局操作人|添加全局操作人|删除全局操作人|费汇配置|删除.+配置|创建团队|团队列表|归档团队|移出团队|团队账单|查账单|\/我|寄存|P[+-]|删除账单|删除全部账单|确认删除|下发地址|网页账单|计算|添加操作人|删除操作人|显示操作人|结账|保存账单|入款样式|[+-]\d|下发-?\d|撤销|恢复|导出|显示账单|账单|昨日账单|今日账单|本月账单|上月账单|全部账单|日报|月报)/.test(
       s,
     ) && !/^.+?(?:[+-]\d|下发-?\d)/.test(s)
   )
@@ -307,49 +306,86 @@ export async function handle(e, m) {
     return;
   }
   if(s==='显示全局操作人'&&globalManager)return reply((await rows(e,"SELECT uid FROM ledger_global_staff")).map(x=>x.uid).join('\n')||'暂无全局操作人。');
-  if(/^( 添加|删除)全局操作人/.test(s)&&globalManager){let user=m.reply_to_message?.from||await resolve(e,id,s.slice(7).trim());if(!user)return reply('请指定已识别成员。');return change(q(s.startsWith('添加')?'INSERT OR IGNORE INTO ledger_global_staff VALUES(?)':'DELETE FROM ledger_global_staff WHERE uid=?',user.uid||user.id),'已更新全局操作人。');}
+  if(/^(添加|删除)全局操作人/.test(s)&&globalManager){let user=m.reply_to_message?.from||await resolve(e,id,s.slice(7).trim());if(!user)return reply('请指定已识别成员。');return change(q(s.startsWith('添加')?'INSERT OR IGNORE INTO ledger_global_staff VALUES(?)':'DELETE FROM ledger_global_staff WHERE uid=?',user.uid||user.id),'已更新全局操作人。');}
   if (!manager) return reply("需群管理员权限。");
-  if (/^( 添加|删除)操作人(?:\s|$)/.test(s)) {
+  if (/^(添加|删除)操作人(?:\s|$)/.test(s)) {
     let users=m.reply_to_message?.from?[m.reply_to_message.from]:await Promise.all(s.slice(5).trim().split(/\s+/).filter(Boolean).map(n=>resolve(e,id,n)));
     if(!users.length||users.some(u=>!u||u.is_bot))return reply('请回复群成员消息或指定已识别的 @用户名。');
     await e.DB.batch([audit,...users.map(u=>q(s.startsWith('添加')?'INSERT OR IGNORE INTO staff VALUES(?,?)':'DELETE FROM staff WHERE chat=? AND uid=?',id,u.uid||u.id))]);return reply('操作人已更新。');
   }
-  if(s==='上课'||s==='下课'){const open=s==='上课';await telegram(e,'setChatPermissions',{chat_id:id,permissions:{can_send_messages:open,can_send_audios:open,can_send_documents:open,can_send_photos:open,can_send_videos:open,can_send_video_notes:open,can_send_voice_notes:open,can_send_polls:open,can_send_other_messages:open,can_add_web_page_previews:open,can_invite_users:true}}).catch(()=>{});return change(q("UPDATE books SET active=? WHERE chat=?",+open,id),open?'已开启群发言。':'已禁止群发言。');}
-  if(s==='市场指令模式'||s==='旧指令模式')return change(q("UPDATE ledger_options SET market=? WHERE chat=?",+(s==='市场指令模式'),id),' 已切换指令模式。');
-  if(s==='双币模式'||s==='单币模式'||s==='纯净模式'||s==='显示回复人'||s==='显示入账人'||s==='简洁模式'){const map={'双币模式':['mode','double'],'单币模式':['mode','single'],'纯净模式':['display','note'],'显示回复人':['display','reply'],'显示入账人':['display','actor'],'简洁模式':['mode','simple']};const [k,v]=map[s];return change(q(`UPDATE ledger_options SET ${k}=? WHERE chat=?`,v,id),'已更新显示设置。');}
-  if(s==='记账置顶'||s==='置顶关闭')return change(q("UPDATE ledger_options SET pinned=? WHERE chat=?",+(s==='记账置顶'),id),' 已更新置顶设置。');
-  if(s.startsWith('设置入款条数')||s.startsWith('设置下发条数')){const n=parseInt(s.replace(/\D/g,''));if(!n||n>20)return reply('条数需在1-20之间。');return change(q(`UPDATE ledger_options SET ${s.includes('入款')?'in_limit':'out_limit'}=? WHERE chat=?`,n,id),'已更新显示条数。');}
-  if(s.startsWith('设置币种'))return change(q("UPDATE ledger_options SET currency=? WHERE chat=?",s.slice(4).trim().toUpperCase(),id),'已更新币种。');
-  if(s.startsWith('设置日切时间')){const m=s.match(/(\d{1,2}):?(\d{2})?/);if(!m)return reply('格式如：设置日切时间00:00');const cut=parseInt(m[1])*60+parseInt(m[2]||0);if(cut>1439)return reply('时间无效。');return change(q("UPDATE books SET cut=? WHERE chat=?",cut,id),'已设置日切时间。');}
-  if(s==='关闭日切')return change(q("UPDATE books SET cut=NULL WHERE chat=?",id),'已关闭日切。');
-  if(s==='开启结转'||s==='关闭结转')return change(q("UPDATE books SET carry=? WHERE chat=?",s==='开启结转'?Date.now():null,id),'已更新结转设置。');
-  if(s.startsWith('设置汇率')||s.startsWith('设置费率')||s.startsWith('设置他的汇率')||s.startsWith('设置他的费率')){
-    const isRate=s.includes('汇率'),val=scaled(s.match(/[\d.]+/)?.[0]||'0',isRate?6:2);
-    if(!val)return reply('数值无效。');
-    if(s.includes('他的')){const u=m.reply_to_message?.from;if(!u)return reply('请回复成员消息。');return change(q(`INSERT INTO ledger_person(chat,uid,${isRate?'rate':'fee'}) VALUES(?,?,?) ON CONFLICT(chat,uid) DO UPDATE SET ${isRate?'rate':'fee'}=excluded.${isRate?'rate':'fee'}`,id,u.id,val),'已设置个人'+(isRate?'汇率':'费率')+'。');}
-    const named=s.match(/^设置(.+?)(汇率|费率)/);if(named){const mem=await resolve(e,id,named[1]);if(!mem)return reply('未找到成员。');return change(q(`INSERT INTO ledger_person(chat,uid,${isRate?'rate':'fee'}) VALUES(?,?,?) ON CONFLICT(chat,uid) DO UPDATE SET ${isRate?'rate':'fee'}=excluded.${isRate?'rate':'fee'}`,id,mem.uid,val),'已设置个人配置。');}
-    return change(q(`UPDATE books SET ${isRate?'rate':'fee'}=? WHERE chat=?`,val,id),'已更新默认'+(isRate?'汇率':'费率')+'。');
+  if(s==='上课'||s==='下课'){const open=s==='上课';await telegram(e,'setChatPermissions',{chat_id:id,permissions:{can_send_messages:open,can_send_audios:open,can_send_documents:open,can_send_photos:open,can_send_videos:open,can_send_video_notes:open,can_send_voice_notes:open,can_send_polls:open,can_send_other_messages:open,can_add_web_page_previews:open}});return reply(open?'已开启发言。':'已关闭发言。');}
+  let pm=s.match(/^设置(.+?)(汇率|费率)([\d.]+)%?$/);
+  if(pm||/^删除.+配置$/.test(s)){let name=pm?pm[1]:s.slice(2,-2),target=name==='他的'?m.reply_to_message?.from:await resolve(e,id,name);if(!target)return reply('请指定唯一群成员。');let pid=target.uid||target.id;
+    if(!pm)return change(q("DELETE FROM ledger_person WHERE chat=? AND uid=?",id,pid),'已删除个人配置。');
+    let field=pm[2]==='汇率'?'rate':'fee',value;try{value=scaled(pm[3],field==='rate'?6:2);if(field==='rate'&&!value||field==='fee'&&value>10000)throw Error();}catch{return reply('费汇格式错误。');}
+    return change(q("INSERT INTO ledger_person(chat,uid,"+field+") VALUES(?,?,?) ON CONFLICT(chat,uid) DO UPDATE SET "+field+"=excluded."+field,id,pid,value),'已更新个人费汇。');
   }
-  if(s.startsWith('删除')&&s.endsWith('配置')){const name=s.slice(2,-2).trim();const mem=name==='他的'?m.reply_to_message?.from:await resolve(e,id,name);if(!mem)return reply('请指定成员。');return change(q("DELETE FROM ledger_person WHERE chat=? AND uid=?",id,mem.uid||mem.id),'已删除个人配置。');}
-  if(s.startsWith('创建团队'))return change(q("INSERT OR IGNORE INTO ledger_teams VALUES(?,?)",id,s.slice(4).trim()),'已创建团队。');
-  if(s.startsWith('归档团队')||s.startsWith('移出团队')){const u=m.reply_to_message?.from;if(!u)return reply('请回复成员。');const team=s.slice(4).trim();return change(q(s.startsWith('归档')?'INSERT OR REPLACE INTO ledger_team_members VALUES(?,?,?)':'DELETE FROM ledger_team_members WHERE chat=? AND uid=?',id,u.id,team),'已更新团队成员。');}
-  if(s.startsWith('设置下发地址'))return change(q("UPDATE ledger_options SET address=? WHERE chat=?",s.slice(6).trim(),id),'已设置下发地址。');
-  if(s.startsWith('设置分组'))return change(q("UPDATE ledger_options SET group_name=? WHERE chat=?",s.slice(4).trim(),id),'已设置分组。');
-  if(s==='删除账单'||s==='删除全部账单')return change(q("INSERT INTO ledger_confirmation VALUES(?,?,?,?)",id,uid,s,Date.now()+30000),'确认删除？请在30秒内回复「确认删除」');
-  if(s==='确认删除'){const c=await q("SELECT * FROM ledger_confirmation WHERE chat=? AND uid=? AND expires>?",id,uid,Date.now()).first();if(!c)return reply('确认已过期。');await e.DB.batch([audit,q("DELETE FROM entries WHERE chat=?",id),q("DELETE FROM ledger_entry_meta WHERE chat=?",id),q("DELETE FROM ledger_confirmation WHERE chat=? AND uid=?",id,uid)]);return reply('已清空账单。');}
-  if(s==='结账'||s==='保存账单')return change(q("UPDATE books SET carry=? WHERE chat=?",Date.now(),id),'已保存并开启结转。');
-  return reply('未识别的指令。');
+  if(/^创建团队.+/.test(s))return change(q("INSERT OR IGNORE INTO ledger_teams VALUES(?,?)",id,s.slice(4).trim().slice(0,40)),'团队已创建。');
+  if(/^(归档|移出)团队/.test(s)){let target=m.reply_to_message?.from;if(!target)return reply('请回复成员消息。');let team=s.slice(4).trim();if(s.startsWith('归档')){if(!await q("SELECT 1 FROM ledger_teams WHERE chat=? AND name=?",id,team).first())return reply('团队不存在。');return change(q("INSERT INTO ledger_team_members VALUES(?,?,?) ON CONFLICT(chat,uid) DO UPDATE SET team=excluded.team",id,target.id,team),'已归档团队。');}return change(q("DELETE FROM ledger_team_members WHERE chat=? AND uid=?",id,target.id),'已移出团队。');}
+  if(s==='删除账单'||s==='删除全部账单'){await q("INSERT INTO ledger_confirmation VALUES(?,?,?,?) ON CONFLICT(chat,uid) DO UPDATE SET action=excluded.action,expires=excluded.expires",id,uid,s,Date.now()+60000).run();return reply('此操作将标记账单撤销，原始数据保留。60秒内发送「确认删除」继续。');}
+  if(s==='确认删除'){const c=await q("SELECT * FROM ledger_confirmation WHERE chat=? AND uid=?",id,uid).first();if(!c||c.expires<Date.now())return reply('确认已失效。');await e.DB.batch([audit,q("UPDATE entries SET void=1 WHERE chat=? AND stamp>=?",id,c.action==='删除全部账单'?0:period(b,t)),q("DELETE FROM ledger_confirmation WHERE chat=? AND uid=?",id,uid)]);return reply('账单已标记撤销，原始记录仍保留。');}
+  let opt={"市场指令模式":["market",1],"旧指令模式":["market",0],"双币模式":["mode","double"],"单币模式":["mode","single"],"简洁模式":["mode","simple"],"纯净模式":["display","note"],"显示回复人":["display","reply"],"显示入账人":["display","actor"],"记账置顶":["pinned",1],"置顶关闭":["pinned",0],"开启分类":["classification",1],"关闭分类":["classification",0]}[s];
+  let limit=s.match(/^设置(入款|下发)条数(\d+)$/);if(limit&&+limit[2]>=1&&+limit[2]<=15)opt=[limit[1]==='入款'?'in_limit':'out_limit',+limit[2]];
+  if(/^设置币种[A-Z]{3}$/.test(s))opt=['currency',s.slice(4)];
+  if(/^设置下发地址T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s))opt=['address',s.slice(6)];
+  if(/^设置分组\s+.+/.test(s))opt=['group_name',s.slice(4).trim().slice(0,40)];
+  if(opt)return change(q("INSERT INTO ledger_options(chat,"+opt[0]+") VALUES(?,?) ON CONFLICT(chat) DO UPDATE SET "+opt[0]+"=excluded."+opt[0],id,opt[1]),'✅ '+s);
+  if (s === "显示操作人")
+    return reply(
+      "操作人\n" +
+        (await rows(e, "SELECT uid FROM staff WHERE chat=?", id))
+          .map((x) => x.uid)
+          .join("\n"),
+    );
+  if (["结账", "保存账单"].includes(s)) {
+    const stamp = await q(
+      "SELECT MAX(stamp) last FROM entries WHERE chat=? AND stamp>=?",
+      id,
+      period(b, t),
+    ).first();
+    const until = Math.max(t, stamp.last ?? 0);
+    return change(
+      q("UPDATE books SET opened=? WHERE chat=?", until + 1, id),
+      await bill(e, b, until, "已结账"),
+    );
+  }
+  let config = {
+    停止: ["active", 0],
+    设置全员: ["everyone", 1],
+    取消全员: ["everyone", 0],
+    关闭日切: ["cut", null],
+    开启结转: ["carry", b.carry ?? period(b, t)],
+    关闭结转: ["carry", null],
+  }[s];
+  let match = s.match(/^设置日切(?:时间)?([01]\d|2[0-3]):([0-5]\d)$/);
+  if (match) config = ["cut", +match[1] * 60 + Number(match[2])];
+  if (/^入款样式[1-6]$/.test(s)){const style=+s.at(-1),mode=['single','single','double','double','double','simple'][style-1],display=style===5?'actor':'note';await e.DB.batch([audit,q("UPDATE books SET style=? WHERE chat=?",style,id),q("INSERT INTO ledger_options(chat,mode,display) VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET mode=excluded.mode,display=excluded.display",id,mode,display)]);return reply('✅ '+s);}
+  try {
+    if (s.startsWith("设置汇率")) {
+      let rate = scaled(s.slice(4));
+      if (rate) config = ["rate", rate];
+    }
+    if (s.startsWith("设置费率")) {
+      let f = s.slice(4).replace(/%$/, ""),
+        n = scaled(f.replace(/^-/, ""), 2);
+      if (n <= 10000) config = ["fee", f.startsWith("-") ? -n : n];
+    }
+  } catch {}
+  if (!config) return reply(help);
+  if(config[0]==="rate"){await e.DB.batch([audit,q("UPDATE books SET rate=? WHERE chat=?",config[1],id),q("DELETE FROM ledger_live_rate WHERE chat=?",id)]);return reply("✅ "+s);}
+  return change(
+    q("UPDATE books SET " + config[0] + "=? WHERE chat=?", config[1], id),
+    "✅ " + s,
+  );
 }
-async function reportSignature(secret,chat,exp){const data=new TextEncoder().encode(secret+':'+chat+':'+exp);const buf=await crypto.subtle.digest('SHA-256',data);return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,16);}
-async function report(req,e){
-  const u=new URL(req.url),chat=Number(u.searchParams.get('chat')),exp=Number(u.searchParams.get('exp')),sig=u.searchParams.get('sig');
-  if(!chat||!exp||exp<Date.now()/1000||sig!==await reportSignature(e.HOOK_SECRET,chat,exp))return new Response('Forbidden',{status:403});
-  await ensure(e);
-  const b=await sql(e,"SELECT * FROM books WHERE chat=?",chat).first();
-  if(!b)return new Response('Not found',{status:404});
-  const rs=await rows(e,"SELECT e.*,m.name,m.actor,m.team FROM entries e LEFT JOIN ledger_entry_meta m ON e.chat=m.chat AND e.msg=m.msg WHERE e.chat=? ORDER BY stamp DESC LIMIT 1001",chat);
-  const escapeHtml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&','<':'<','>':'>','"':'"',"'":'&#39;'}[c]));
-  const body=rs.slice(0,1000).map(r=>'<tr>'+[local(r.stamp),r.kind,dec(r.original)+r.currency,dec(r.rate),dec(r.fee,2)+'%',dec(r.net),r.name,r.actor,r.team,r.note,r.void?'已撤销':'有效'].map(x=>'<td>'+escapeHtml(x)+'</td>').join('')+'</tr>').join('');
+async function reportSignature(secret,id,exp){const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(id+':'+exp))),v=>v.toString(16).padStart(2,'0')).join('');}
+async function reportSecret(env){if(env.HOOK_SECRET)return env.HOOK_SECRET;if(!env.LEDGER_BOT_TOKEN)return null;const url='https://gymmmm-ledger.gymmmmm913.workers.dev/telegram';return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('telegram-v1:'+url+':'+env.LEDGER_BOT_TOKEN.trim()))),v=>v.toString(16).padStart(2,'0')).join('');}
+const escapeHtml=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+async function report(req,e){const u=new URL(req.url),id=Number(u.searchParams.get('chat')),exp=Number(u.searchParams.get('exp')),sig=u.searchParams.get('sig')||'',now=Math.floor(Date.now()/1000),secret=await reportSecret(e);
+ if(!secret||!Number.isSafeInteger(id)||id>=0||!Number.isSafeInteger(exp)||exp<now||exp>now+3600||!/^\w{64}$/.test(sig))return new Response('链接无效或已过期',{status:403});
+ const expected=await reportSignature(secret,id,exp);let mismatch=0;for(let i=0;i<64;i++)mismatch|=expected.charCodeAt(i)^sig.charCodeAt(i);if(mismatch)return new Response('链接无效',{status:403});
+ await ensure(e);const b=await sql(e,'SELECT * FROM books WHERE chat=?',id).first();if(!b)return new Response('账本不存在',{status:404});const rs=await rows(e,'SELECT e.*,m.name,m.actor,m.team FROM entries e LEFT JOIN ledger_entry_meta m ON e.chat=m.chat AND e.msg=m.msg WHERE e.chat=? ORDER BY stamp DESC,e.msg DESC LIMIT 1001',id);
+ const body=rs.slice(0,1000).map(r=>'<tr>'+[local(r.stamp),r.kind,dec(r.original)+r.currency,dec(r.rate),dec(r.fee,2)+'%',dec(r.net)+'U',r.name,r.actor,r.team,r.note,r.void?'已撤销':'有效'].map(x=>'<td>'+escapeHtml(x)+'</td>').join('')+'</tr>').join('');
  return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>记账助手 · 完整账单</title><style>body{font:15px system-ui;margin:24px;color:#23344d;background:#f5f7fa}pre{background:white;padding:18px;white-space:pre-wrap;border-radius:12px}section{overflow:auto}table{border-collapse:collapse;background:white;width:100%;white-space:nowrap}td,th{padding:10px;border-bottom:1px solid #e2e8f0;text-align:left}</style><h1>完整账单</h1><pre>'+escapeHtml(await bill(e,b,Date.now(),'全部账单'))+'</pre>'+(rs.length>1000?'最近1000笔明细；更多记录请分期导出。':'')+'<section><table><thead><tr>'+['时间','类型','原币','汇率','费率','净额','归属','操作人','团队','备注','状态'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table></section></html>',{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"}});
 }
 async function livePrice(source){
