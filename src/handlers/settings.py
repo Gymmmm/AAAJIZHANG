@@ -8,6 +8,7 @@ from sqlalchemy import select, and_
 
 from ..models import Group, UserConfig, get_db
 from ..utils.parser import CommandParser
+from ..services.exchange_service import ExchangeService
 from ..utils.formatter import Formatter
 from .operator import is_operator
 
@@ -356,10 +357,16 @@ async def set_real_time_rate(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if not group:
             await update.message.reply_text("❌ 未找到群组配置")
             return
-        group.real_time_rate = update.message.text.strip() != '关闭实时汇率'
+        enabled = update.message.text.strip() != '关闭实时汇率'
+        if enabled:
+            price = await ExchangeService.get_okex_usdt_price()
+            if price is None:
+                await update.message.reply_text("❌ 实时汇率暂不可用，未修改现有设置。")
+                return
+        group.real_time_rate = enabled
         await db.commit()
         if group.real_time_rate:
-            await update.message.reply_text("✅ 已开启实时汇率（入账时将使用当前欧易/火币价格）")
+            await update.message.reply_text("✅ 已开启实时汇率（入账使用欧易 USDT/CNY 指数参考价）")
         else:
             await update.message.reply_text("✅ 已关闭实时汇率，后续入账使用个人或群组固定汇率。")
 

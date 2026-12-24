@@ -62,7 +62,10 @@ async def _record(update, context, kind, correction=False):
             if rate is None:
                 if group.real_time_rate:
                     live = await ExchangeService.get_okex_usdt_price()
-                    rate = Decimal(str(live)) if live else group.exchange_rate
+                    if live is None:
+                        await msg.reply_text('实时汇率暂不可用，本次未记账。请稍后重试，或在指令中指定汇率。')
+                        return
+                    rate = Decimal(str(live))
                 else:
                     rate = group.exchange_rate
 

@@ -31,7 +31,11 @@ async def query_huobi_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if price:
         await update.message.reply_text(f"🔥 火币 USDT 价格: ¥{price:.4f}")
     else:
-        await update.message.reply_text("❌ 获取火币价格失败")
+        reference = await ExchangeService.get_okex_usdt_price()
+        if reference is not None:
+            await update.message.reply_text(f"火币 USDT/CNY 暂不可用；欧易指数参考价：¥{reference:.4f}（非火币报价）")
+        else:
+            await update.message.reply_text("❌ 火币及欧易参考汇率暂不可用，请稍后重试。")
 
 async def query_okex_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """查询欧易U价"""
@@ -39,7 +43,7 @@ async def query_okex_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     price = await ExchangeService.get_okex_usdt_price()
     if price:
-        await update.message.reply_text(f"💰 欧易 USDT 价格: ¥{price:.4f}")
+        await update.message.reply_text(f"💰 欧易 USDT/CNY 指数参考价： ¥{price:.4f}")
     else:
         await update.message.reply_text("❌ 获取欧易价格失败")
 

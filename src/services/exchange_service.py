@@ -2,57 +2,65 @@
 汇率查询服务
 """
 import httpx
+import logging
+import math
+import time
 from typing import Optional, Dict
-from config import config
+
+logger = logging.getLogger(__name__)
 
 
 class ExchangeService:
     """汇率服务类"""
 
-    @staticmethod
-    async def get_huobi_usdt_price() -> Optional[float]:
-        """
-        获取火币USDT价格
-        """
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    "https://api.huobi.pro/market/detail/merged",
-                    params={"symbol": "usdtcny"},
-                    timeout=10.0
-                )
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get("status") == "ok":
-                        tick = data.get("tick", {})
-                        close_price = tick.get("close")
-                        return float(close_price) if close_price else None
-        except Exception as e:
-            print(f"Error fetching Huobi price: {e}")
-        return None
+    PRICE_TTL_SECONDS = 30
+    _price_cache = {}
 
-    @staticmethod
-    async def get_okex_usdt_price() -> Optional[float]:
-        """
-        获取欧易USDT价格
-        """
+    @classmethod
+    async def _get_price(cls, source: str) -> Optional[float]:
+        cached = cls._price_cache.get(source)
+        if cached and time.monotonic() - cached[0] < cls.PRICE_TTL_SECONDS:
+            return cached[1]
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    "https://www.okex.com/api/v5/market/ticker",
-                    params={"instId": "USDT-CNY"},
-                    timeout=10.0
-                )
-                if response.status_code == 200:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                if source == "okx":
+                    response = await client.get(
+                        "https://www.okx.com/api/v5/market/index-tickers",
+                        params={"instId": "USDT-CNY"},
+                    )
+                    response.raise_for_status()
                     data = response.json()
-                    if data.get("code") == "0":
-                        ticker_data = data.get("data", [])
-                        if ticker_data:
-                            last_price = ticker_data[0].get("last")
-                            return float(last_price) if last_price else None
-        except Exception as e:
-            print(f"Error fetching OKEx price: {e}")
-        return None
+                    if data.get("code") != "0":
+                        return None
+                    row = next((r for r in data.get("data", [])
+                                if r.get("instId") == "USDT-CNY"), None)
+                    raw = row.get("idxPx") if row else None
+                else:
+                    response = await client.get(
+                        "https://api.huobi.pro/market/detail/merged",
+                        params={"symbol": "usdtcny"},
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+                    if data.get("status") != "ok":
+                        return None
+                    raw = data.get("tick", {}).get("close")
+                value = float(raw)
+                if not math.isfinite(value) or value <= 0:
+                    return None
+                cls._price_cache[source] = (time.monotonic(), value)
+                return value
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError) as exc:
+            logger.warning("%s price unavailable: %s", source, type(exc).__name__)
+            return None
+
+    @classmethod
+    async def get_huobi_usdt_price(cls) -> Optional[float]:
+        return await cls._get_price("huobi")
+
+    @classmethod
+    async def get_okex_usdt_price(cls) -> Optional[float]:
+        return await cls._get_price("okx")
 
     @staticmethod
     async def get_tron_address_info(address: str) -> Optional[Dict]:

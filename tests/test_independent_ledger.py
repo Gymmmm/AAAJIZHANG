@@ -4,7 +4,10 @@ from types import SimpleNamespace as Obj
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from telegram.ext import Application, ApplicationHandlerStop
 from src.bot import AccountingBot
-from src.handlers import basic,billing,operator,reports
+from src.handlers import basic,billing,operator,reports,settings,query
+from src.services.exchange_service import ExchangeService
+from src.models import Transaction, get_db
+from sqlalchemy import select
 from src.models import Base
 from src.utils.parser import CommandParser
 from config import config
@@ -49,6 +52,26 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
             self.assertIn('1425 USDT',await self.send(billing.calendar_report,'今日账单'))
             self.u.effective_chat.id=-19
             self.assertIn('总入款：0',await self.send(billing.show_bills,'账单'))
+
+    async def test_live_rate_failure_never_writes_at_fixed_rate(self):
+        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=None)):
+            self.assertIn('未修改', await self.send(settings.set_real_time_rate, '设置实时汇率'))
+        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
+            self.assertIn('已开启', await self.send(settings.set_real_time_rate, '设置实时汇率'))
+            self.assertIn('成功', await self.send(billing.handle_deposit, '+100'))
+        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=None)):
+            self.assertIn('本次未记账', await self.send(billing.handle_deposit, '+200'))
+            self.assertIn('成功', await self.send(billing.handle_deposit, '+200/7.3'))
+        async for db in get_db():
+            rows = (await db.execute(select(Transaction).where(Transaction.group_id == -19))).scalars().all()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(sorted(float(row.exchange_rate) for row in rows), [6.676, 7.3])
+
+    async def test_huobi_fallback_is_clearly_labeled(self):
+        with patch.object(ExchangeService, 'get_huobi_usdt_price', new=AsyncMock(return_value=None)), \
+             patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
+            self.assertIn('非火币报价', await self.send(query.query_huobi_price, 'h0'))
+            self.assertIn('6.6760', await self.send(query.query_okex_price, 'z0'))
 
     async def test_non_operator(self):
         self.u.effective_user.id=1604211343
