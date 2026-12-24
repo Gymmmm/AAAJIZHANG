@@ -133,6 +133,7 @@ async function configure(env, table, install) {
     BOT_TOKEN: token,
     HOOK_SECRET: secret,
     TRONGRID_API_KEY: env.TRONGRID_API_KEY,
+    LEDGER_ADMIN_IDS: env.LEDGER_ADMIN_IDS,
   };
   if (!install) return e;
   const id = token.split(":")[0];
