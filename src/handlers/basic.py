@@ -273,6 +273,8 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 显示模式3▫️显示模式3
 双币模式▫️双币模式
 单币模式▫️单币模式
+显示记账人姓名▫️显示入账人
+显示实际操作人▫️显示操作人
 纯净模式▫️纯净模式
 记账置顶▫️记账置顶
 置顶关闭▫️置顶关闭

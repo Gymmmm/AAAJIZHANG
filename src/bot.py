@@ -137,7 +137,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^设置币种[A-Z]+$'), settings.set_currency_display))
         application.add_handler(MessageHandler(filters.Regex(r'^(记账置顶|置顶关闭|开启置顶|关闭置顶)$'), settings.toggle_pin))
         application.add_handler(MessageHandler(filters.Regex(r'^(双币模式|单币模式)$'), settings.toggle_currency_mode))
-        application.add_handler(MessageHandler(filters.Regex(r'^(纯净模式|显示回复人|显示入账人)$'), settings.toggle_display_mode))
+        application.add_handler(MessageHandler(filters.Regex(r'^(纯净模式|显示回复人|显示入账人|显示操作人)$'), settings.toggle_display_mode))
         application.add_handler(MessageHandler(filters.Regex(r'^(开启分类|关闭分类)$'), settings.toggle_category))
         application.add_handler(MessageHandler(filters.Regex(r'^设置日切'), settings.set_day_cut_time))
         application.add_handler(MessageHandler(filters.Regex(r'^群组配置$'), settings.show_group_config))

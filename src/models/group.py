@@ -23,7 +23,7 @@ class Group(Base):
     is_muted: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否禁言模式（下课）")
 
     # 显示配置
-    display_mode: Mapped[str] = mapped_column(String(20), default="pure", comment="显示模式: pure(纯净), reply(显示回复人), operator(显示操作人)")
+    display_mode: Mapped[str] = mapped_column(String(20), default="reply", comment="显示模式: pure(纯净), reply(显示回复人), operator(显示操作人)")
     currency_mode: Mapped[str] = mapped_column(String(20), default="single", comment="币种模式: single(单币), dual(双币)")
     currency_display: Mapped[str] = mapped_column(String(10), default="USDT", comment="显示的币种")
     pin_enabled: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否启用置顶")

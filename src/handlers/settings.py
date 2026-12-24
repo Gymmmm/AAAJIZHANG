@@ -306,11 +306,11 @@ async def toggle_display_mode(update: Update, context: ContextTypes.DEFAULT_TYPE
                 group.display_mode = "pure"
                 await db.commit()
                 await update.message.reply_text("✅ 已切换为纯净模式")
-            elif text == "显示回复人":
+            elif text in ("显示回复人", "显示入账人"):
                 group.display_mode = "reply"
                 await db.commit()
-                await update.message.reply_text("✅ 已切换为显示回复人模式")
-            elif text == "显示入账人":
+                await update.message.reply_text("✅ 已切换为显示记账对象姓名模式")
+            elif text == "显示操作人":
                 group.display_mode = "operator"
                 await db.commit()
                 await update.message.reply_text("✅ 已切换为显示操作人模式")

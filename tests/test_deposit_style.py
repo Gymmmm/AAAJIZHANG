@@ -49,9 +49,9 @@ class DisplayTests(unittest.TestCase):
     def test_exact_requested_bill(self):
         rows = [transaction(transaction_date=datetime(2026,10,31,3,35,20), transaction_type='withdraw',
                             amount=11176, currency='USDT', exchange_rate=8.5, cny_amount=94996,
-                            final_amount=94996, note='此号不收款'),
+                            final_amount=94996, first_name='此号不收款'),
                 transaction(transaction_date=datetime(2026,10,31,3,17,7), amount=95000,
-                            exchange_rate=8.5, cny_amount=95000, final_amount=95000, note='龙')]
+                            exchange_rate=8.5, cny_amount=95000, final_amount=95000, first_name='龙')]
         actual = formatter.Formatter.format_classic_bill(rows, dict(deposit_cny=95000), group(exchange_rate=8.5))
         self.assertEqual(actual, '今日入款（1笔）\n11:17:07  95000/8.5=11176.47   龙\n\n\n今日下发（1笔）\n11:35:20  11176U(94996)   此号不收款\n\n\n总入款金额：95000\n固定汇率：8.5\n\n应下发：95000 | 11176.47U\n已下发：94996 | 11176U\n未下发：4 | 0.47U')
 

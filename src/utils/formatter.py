@@ -90,18 +90,18 @@ class Formatter:
             return D(t.amount) if t.currency == 'USDT' else D(t.amount) / rate if rate > 0 else Decimal(0)
         def suffix(t):
             parts = []
-            mode = getattr(group, 'display_mode', 'pure')
+            mode = getattr(group, 'display_mode', 'reply')
             if mode == 'reply':
                 parts.append(t.first_name or t.username or str(t.user_id))
             elif mode == 'operator':
                 parts.append(t.operator_first_name or t.operator_username or str(t.operator_id))
             if t.note:
-                parts.append(t.note)
+                parts.append("备注：" + t.note)
             return ('   ' + ' '.join(' '.join(str(x).split())[:64] for x in parts)) if parts else ''
         def fmt_line(t, is_deposit):
             style = getattr(group, 'deposit_style', None)
             if is_deposit and style:
-                return render_deposit(t, style) + (('   ' + ' '.join(t.note.split())[:64]) if t.note else '')
+                return render_deposit(t, style) + (('   备注：' + ' '.join(t.note.split())[:64]) if t.note else '')
             stamp = t.transaction_date
             if stamp.tzinfo is None:
                 stamp = pytz.utc.localize(stamp)

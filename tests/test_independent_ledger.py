@@ -76,13 +76,25 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
     async def test_requested_bill_and_auto_receipt(self):
         await self.send(settings.set_fee_rate, '设置费率0')
         await self.send(settings.set_exchange_rate, '设置汇率8.5')
-        deposit = await self.send(billing.handle_deposit, '+95000 龙')
+        self.u.effective_user.first_name = '龙'
+        deposit = await self.send(billing.handle_deposit, '+95000')
         self.assertIn('95000/8.5=11176.47   龙', deposit)
         self.assertNotIn('入款成功', deposit)
-        final = await self.send(billing.handle_withdraw, '下发11176 此号不收款')
+        self.u.effective_user.first_name = '此号不收款'
+        final = await self.send(billing.handle_withdraw, '下发11176')
         self.assertIn('11176U(94996)   此号不收款', final)
         self.assertIn('未下发：4 | 0.47U', final)
         self.assertEqual(final, await self.send(billing.show_bills, '账单'))
+        self.msg.reply_to_message = Obj(message_id=777, from_user=Obj(id=77, first_name='代记', full_name='代记对象', username='target', is_bot=False))
+        result = await self.send(billing.handle_deposit, '+100 货款')
+        self.assertIn('代记对象 备注：货款', result)
+        self.msg.reply_to_message = None
+        await self.send(settings.toggle_display_mode, '纯净模式')
+        pure = await self.send(billing.show_bills, '账单')
+        self.assertNotIn('代记对象', pure)
+        self.assertIn('备注：货款', pure)
+        await self.send(settings.toggle_display_mode, '显示入账人')
+        self.assertIn('代记对象', await self.send(billing.show_bills, '账单'))
 
     async def test_private_z0_bypasses_menu(self):
         self.u.effective_chat.type = 'private'

@@ -71,8 +71,8 @@ async def _record(update, context, kind, correction=False):
 
             fee = effective('fee_rate') if kind == 'deposit' else (info.get('fee_rate') or Decimal(0))
             trans = await BillingService.create_transaction(db=db, group_id=gid,
-                user_id=target.id, username=target.username, first_name=target.first_name,
-                operator_id=user.id, operator_username=user.username, operator_first_name=user.first_name,
+                user_id=target.id, username=target.username, first_name=getattr(target, "full_name", None) or target.first_name,
+                operator_id=user.id, operator_username=user.username, operator_first_name=getattr(user, "full_name", None) or user.first_name,
                 transaction_type=kind, amount=amount, currency=currency,
                 exchange_rate=rate, fee_rate=fee, note=info['note'], message_id=msg.message_id,
                 reply_to_message_id=msg.reply_to_message.message_id if msg.reply_to_message else None,
@@ -131,7 +131,7 @@ async def handle_balance(update, context):
             trans = await BillingService.create_transaction(
                 db=db, group_id=gid,
                 user_id=user.id, username=user.username, first_name=user.first_name,
-                operator_id=user.id, operator_username=user.username, operator_first_name=user.first_name,
+                operator_id=user.id, operator_username=user.username, operator_first_name=getattr(user, "full_name", None) or user.first_name,
                 transaction_type=kind, amount=amount, currency=info['currency'],
                 exchange_rate=group.exchange_rate, fee_rate=0, note=note,
                 message_id=msg.message_id,
