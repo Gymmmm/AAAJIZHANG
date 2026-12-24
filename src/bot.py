@@ -144,8 +144,8 @@ class AccountingBot:
 
 
         # 查询功能
-        application.add_handler(MessageHandler(filters.Regex(r'^h0$'), query.query_huobi_price))
-        application.add_handler(MessageHandler(filters.Regex(r'^z0$'), query.query_okex_price))
+        application.add_handler(MessageHandler(filters.Regex(r'(?i)^\s*/?h0\s*$'), query.query_huobi_price))
+        application.add_handler(MessageHandler(filters.Regex(r'(?i)^\s*/?z0\s*$'), query.query_okex_price))
         application.add_handler(MessageHandler(filters.Regex(r'^法币汇率'), query.query_fiat_rate))
         application.add_handler(MessageHandler(filters.Regex(r'^计算.+'), query.calculate_expression))
 

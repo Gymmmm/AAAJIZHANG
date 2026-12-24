@@ -72,99 +72,87 @@ class Formatter:
         return "\n".join(lines)
 
     @staticmethod
-    def format_classic_bill(transactions: List, summary: dict, group, display_limit: int = 0) -> str:
-        """经典记账机器人账单格式
-        入款 (X笔):
-        HH:MM 金额/汇率=U
-        ...
-        下发 (X笔):
-        HH:MM 金额/汇率=U
-        ...
-
-        总入款: xxx
-        费率: x%
-        汇率: x.xx
-        应下发: xxx | xxU
-        已下发: xxx | xxU
-        未下发: xxx | xxU
-        """
+    def format_classic_bill(transactions: List, summary: dict, group, display_limit: int = 0,
+                            period_label: str = "今日") -> str:
+        """Compact current-ledger display using each transaction's saved rate and net."""
+        from decimal import Decimal, ROUND_HALF_UP
+        D = lambda value: Decimal(str(value or 0))
+        def number(value, places=2):
+            value = D(value).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+            return format(value, 'f').rstrip('0').rstrip('.') if value else '0'
+        def raw(value):
+            text = format(D(value), 'f')
+            return text.rstrip('0').rstrip('.') if '.' in text else text
         deposits = [t for t in transactions if t.transaction_type == 'deposit' and not t.is_deleted]
         withdraws = [t for t in transactions if t.transaction_type == 'withdraw' and not t.is_deleted]
-
-        # 限制显示条数
-        if display_limit > 0:
-            deposits = deposits[:display_limit]
-            withdraws = withdraws[:getattr(group, "withdraw_display_count", display_limit)]
-
-        lines = []
-
-        def fmt_line(t, is_deposit=True):
-            if is_deposit and getattr(group, 'deposit_style', None):
-                return render_deposit(t, group.deposit_style)
+        def paid_usdt(t):
+            rate = D(t.exchange_rate)
+            return D(t.amount) if t.currency == 'USDT' else D(t.amount) / rate if rate > 0 else Decimal(0)
+        def suffix(t):
+            parts = []
+            mode = getattr(group, 'display_mode', 'pure')
+            if mode == 'reply':
+                parts.append(t.first_name or t.username or str(t.user_id))
+            elif mode == 'operator':
+                parts.append(t.operator_first_name or t.operator_username or str(t.operator_id))
+            if t.note:
+                parts.append(t.note)
+            return ('   ' + ' '.join(' '.join(str(x).split())[:64] for x in parts)) if parts else ''
+        def fmt_line(t, is_deposit):
+            style = getattr(group, 'deposit_style', None)
+            if is_deposit and style:
+                return render_deposit(t, style) + (('   ' + ' '.join(t.note.split())[:64]) if t.note else '')
             stamp = t.transaction_date
             if stamp.tzinfo is None:
                 stamp = pytz.utc.localize(stamp)
-            time_str = stamp.astimezone(pytz.timezone(config.TIMEZONE)).strftime("%H:%M")
-            rate = float(t.exchange_rate or group.exchange_rate or 1)
-            if t.currency == 'USDT':
-                # USDT 入款/下发直接显示 U
-                return f"{time_str}  {float(t.amount):.2f}U"
+            time_str = stamp.astimezone(pytz.timezone(config.TIMEZONE)).strftime('%H:%M:%S')
+            rate = D(t.exchange_rate)
+            amount = raw(t.amount)
+            fee = D(t.fee_rate)
+            if is_deposit:
+                fee_part = '*' + raw(1 - fee / 100) if fee else ''
+                if t.currency == 'USDT':
+                    entry = f'{amount}U{fee_part}' + (f'={number(deposit_usdt(t))}U' if fee else '')
+                elif rate > 0:
+                    entry = f'{amount}/{raw(rate)}{fee_part}={number(deposit_usdt(t))}'
+                else:
+                    entry = f'{amount}（缺少有效汇率）'
+            elif t.currency == 'USDT':
+                entry = f'{amount}U({number(t.cny_amount)})'
+            elif rate > 0:
+                entry = f'{amount}/{raw(rate)}={number(paid_usdt(t))}U'
             else:
-                cny = float(t.amount)
-                usdt = cny / rate if rate else 0
-                if is_deposit:
-                    usdt = float(deposit_usdt(t))
-                amount = format(cny, '.2f').rstrip('0').rstrip('.')
-                fee_part = f" × {1 - float(t.fee_rate or 0) / 100:g}" if is_deposit and t.fee_rate else ''
-                return f"{time_str}  {amount} / {rate:g}{fee_part} = {usdt:.2f}"
-
+                entry = f'{amount}（缺少有效汇率）'
+            return f'{time_str}  {entry}' + suffix(t)
+        lines = []
         if display_limit != -1:
-            # 入款列表
-            lines.append(f"入款：（{len([t for t in transactions if t.transaction_type == 'deposit' and not t.is_deleted])}笔）")
-            if deposits:
-                for t in deposits:
-                    lines.append(fmt_line(t, True))
-            else:
-                lines.append(" 暂无入款")
-
-            lines.append("")
-
-            # 下发列表
-            lines.append(f"下发：（{len([t for t in transactions if t.transaction_type == 'withdraw' and not t.is_deleted])}笔）")
-            if withdraws:
-                for t in withdraws:
-                    lines.append(fmt_line(t, False))
-            else:
-                lines.append(" 暂无下发")
-
-            lines.append("")
-
-        # 汇总
-        total_cny = float(summary.get('deposit_cny', 0))
-        withdraw_usdt = float(summary.get('withdraw_amount', 0))
-        rate = float(group.exchange_rate or 0)
-        fee = float(group.fee_rate or 0)
-
-        # 按每笔保存的净额及原始汇率汇总，避免群参数变更后重算历史费用。
-        should_pay_usdt = float(sum(deposit_usdt(t) for t in transactions
-            if t.transaction_type == 'deposit' and not t.is_deleted))
-
-        def total(value):
-            return f"{value:.2f}".rstrip('0').rstrip('.') if value else '0'
-
-        lines.append(f"总入款：{total(total_cny)}")
-        lines.append(f"当前费率：{fee:g}%")
-        lines.append(f"固定汇率：{rate:g}")
-        lines.append("")
-        lines.append(f"应下发：{total(should_pay_usdt)} USDT")
-        lines.append(f"已下发：{total(withdraw_usdt)} USDT")
+            for title, rows, limit, is_deposit in (
+                ('入款', deposits, display_limit, True),
+                ('下发', withdraws, getattr(group, 'withdraw_display_count', display_limit), False),
+            ):
+                lines.append(f'{period_label}{title}（{len(rows)}笔）')
+                shown = rows[:limit] if limit > 0 else rows
+                lines.extend(fmt_line(t, is_deposit) for t in reversed(shown))
+                if not rows:
+                    lines.append(f'暂无{title}')
+                lines.extend(['', ''])
+        due_cny = sum((D(t.final_amount) for t in deposits), Decimal(0))
+        due_usdt = sum((deposit_usdt(t) for t in deposits), Decimal(0))
+        paid_cny = sum((D(t.cny_amount) for t in withdraws), Decimal(0))
+        paid_u = sum((paid_usdt(t) for t in withdraws), Decimal(0))
         opening = getattr(group, 'opening_usdt', None)
+        opening_cny = getattr(group, 'opening_cny', None)
+        lines.append(f"总入款金额：{number(summary.get('deposit_cny', 0))}")
+        if D(group.fee_rate) or any(D(t.fee_rate) for t in deposits):
+            lines.append(f'费率：{raw(group.fee_rate)}%')
+        lines.append('汇率：实时（欧易指数参考价）' if getattr(group, 'real_time_rate', False)
+                     else f'固定汇率：{raw(group.exchange_rate)}')
+        lines.extend(['', f'应下发：{number(due_cny)} | {number(due_usdt)}U',
+                      f'已下发：{number(paid_cny)} | {number(paid_u)}U'])
         if opening is not None:
-            lines.append(f"上期结转：{total(opening)} USDT")
-        unpaid_usdt = should_pay_usdt - withdraw_usdt + float(opening or 0)
-        lines.append(f"未下发：{total(unpaid_usdt)} USDT")
-
-        return "\n".join(lines)
+            lines.append(f'上期结转：{number(opening_cny)} | {number(opening)}U')
+        lines.append(f'未下发：{number(due_cny-paid_cny+D(opening_cny))} | {number(due_usdt-paid_u+D(opening))}U')
+        return '\n'.join(lines)
 
     @staticmethod
     def format_transaction_list(

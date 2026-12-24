@@ -80,11 +80,12 @@ async def _record(update, context, kind, correction=False):
             if trans is None:
                 await msg.reply_text('这条消息已经记账，不会重复入账。')
                 return
-            label = {'deposit':'入款','withdraw':'下发','storage':'寄存'}[kind]
-            sent = await msg.reply_text(f'✅ {label}{"修正" if correction else "成功"} · #{trans.id}\n\n' +
-                Formatter.format_transaction(trans, group.display_mode, group.currency_mode,
-                    await load_style(db, context.bot.id, gid)) +
-                '\n\n回复本条或原消息发送「撤销」；恢复请发送「撤销恢复」。')
+            if kind in ('deposit', 'withdraw'):
+                body = await current_bill(db, group, context.bot.id)
+                sent = await reply_chunks(msg, body)
+            else:
+                sent = await msg.reply_text('✅ 寄存成功\n\n' + Formatter.format_transaction(
+                    trans, group.display_mode, group.currency_mode))
             await BillingService.bind_reply(db, trans, sent.message_id)
             if group.pin_enabled:
                 try:
@@ -162,21 +163,10 @@ async def _show(update, context, history=False, personal=False):
         rows = await BillingService.get_transactions(db, gid, user_id=target.id if target else None,
                                                      current_period=not history)
 
-        group.deposit_style = await load_style(db, context.bot.id, gid)
-
-        # 主要账单显示使用经典格式（好旺/汇旺风格）
         if not personal and not history:
-            group.opening_usdt = await opening_balance(db,group)
-            summary_data = Calculator.calculate_summary(rows)
-            # display_count=0 表示模式3（仅汇总），>0 表示最近N笔，其他默认全部
-            if group.deposit_display_count == 0:
-                limit = -1
-            elif group.deposit_display_count and group.deposit_display_count < 50:
-                limit = group.deposit_display_count
-            else:
-                limit = 0
-            body = Formatter.format_classic_bill(rows, summary_data, group, display_limit=limit)
+            body = await current_bill(db, group, context.bot.id, rows)
         else:
+            group.deposit_style = await load_style(db, context.bot.id, gid)
             if history:
                 shown = rows[:50]
             else:
@@ -197,15 +187,27 @@ async def _show(update, context, history=False, personal=False):
 
         await reply_chunks(update.message, body)
 
+async def current_bill(db, group, bot_id, rows=None):
+    if rows is None:
+        rows = await BillingService.get_transactions(db, group.group_id, current_period=True)
+    group.deposit_style = await load_style(db, bot_id, group.group_id)
+    group.opening_usdt, group.opening_cny = await opening_balance(db, group)
+    limit = -1 if group.deposit_display_count == 0 else group.deposit_display_count
+    return Formatter.format_classic_bill(rows, Calculator.calculate_summary(rows), group, display_limit=limit)
+
 async def reply_chunks(message, body):
+    first = None
     while body:
         end = min(3800, len(body))
         if len(body) > end:
             split = body.rfind('\n', 0, end)
             if split > 0:
                 end = split
-        await message.reply_text(body[:end])
+        sent = await message.reply_text(body[:end])
+        if first is None:
+            first = sent
         body = body[end:].lstrip('\n')
+    return first
 
 async def show_bills(update, context):
     await _show(update, context)
@@ -308,7 +310,8 @@ async def calendar_report(update, context):
         group.deposit_style = await load_style(db, context.bot.id, gid)
         totals = Calculator.calculate_summary(rows)
         body = Formatter.format_classic_bill(rows, totals, group,
-                                            display_limit=0 if end-start == timedelta(days=1) else -1)
+                                            display_limit=0 if end-start == timedelta(days=1) else -1,
+                                            period_label="昨日" if key == "昨日账单" else "今日")
         body += f"\n手续费净额：{totals['total_fee']:.2f} 元"
         await reply_chunks(update.message, f'{key} · {start:%Y-%m-%d} 至 {end-timedelta(days=1):%Y-%m-%d}\n{body}')
 
@@ -346,9 +349,11 @@ async def opening_balance(db, group):
     from decimal import ROUND_HALF_UP
     since = await db.scalar(select(SystemConfig.value).where(SystemConfig.key == f'carry:{group.group_id}'))
     if not since:
-        return None
+        return None, None
     rows = await BillingService.get_transactions(db,group.group_id,start_date=datetime.fromisoformat(since),
                                                   end_date=BillingService.period_start(group))
     due = sum((deposit_usdt(t) for t in rows if t.transaction_type=='deposit'),Decimal(0))
     paid = Calculator.calculate_summary(rows)['withdraw_amount']
-    return due.quantize(Decimal('0.01'),rounding=ROUND_HALF_UP)-paid
+    due_cny = sum((Decimal(str(t.final_amount)) for t in rows if t.transaction_type=='deposit'), Decimal(0))
+    paid_cny = sum((Decimal(str(t.cny_amount)) for t in rows if t.transaction_type=='withdraw'), Decimal(0))
+    return due.quantize(Decimal('0.01'),rounding=ROUND_HALF_UP)-paid, due_cny-paid_cny

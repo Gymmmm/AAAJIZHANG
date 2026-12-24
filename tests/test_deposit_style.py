@@ -47,8 +47,13 @@ def summary():
 
 class DisplayTests(unittest.TestCase):
     def test_exact_requested_bill(self):
-        actual = formatter.Formatter.format_classic_bill([transaction()], summary(), group())
-        self.assertEqual(actual, '入款：（1笔）\n11:45  11000 / 9.7 = 1134.02\n\n下发：（0笔）\n 暂无下发\n\n总入款：11000\n当前费率：0%\n固定汇率：9.7\n\n应下发：1134.02 USDT\n已下发：0 USDT\n未下发：1134.02 USDT')
+        rows = [transaction(transaction_date=datetime(2026,10,31,3,35,20), transaction_type='withdraw',
+                            amount=11176, currency='USDT', exchange_rate=8.5, cny_amount=94996,
+                            final_amount=94996, note='此号不收款'),
+                transaction(transaction_date=datetime(2026,10,31,3,17,7), amount=95000,
+                            exchange_rate=8.5, cny_amount=95000, final_amount=95000, note='龙')]
+        actual = formatter.Formatter.format_classic_bill(rows, dict(deposit_cny=95000), group(exchange_rate=8.5))
+        self.assertEqual(actual, '今日入款（1笔）\n11:17:07  95000/8.5=11176.47   龙\n\n\n今日下发（1笔）\n11:35:20  11176U(94996)   此号不收款\n\n\n总入款金额：95000\n固定汇率：8.5\n\n应下发：95000 | 11176.47U\n已下发：94996 | 11176U\n未下发：4 | 0.47U')
 
     def test_presets(self):
         t = transaction(amount=1000, exchange_rate=7.2, fee_rate=2, final_amount=980)
@@ -79,14 +84,14 @@ class DisplayTests(unittest.TestCase):
     def test_bill_uses_saved_net_and_counts_all_rows(self):
         rows = [transaction(amount=1000, exchange_rate=7.2, fee_rate=2, final_amount=980), transaction(is_deleted=True)]
         body = formatter.Formatter.format_classic_bill(rows, dict(deposit_cny=1000,deposit_amount=1000/7.2,withdraw_cny=0,withdraw_amount=0), group(deposit_style={'name':'dual'}), display_limit=1)
-        self.assertIn('入款：（1笔）', body)
+        self.assertIn('今日入款（1笔）', body)
         self.assertIn('1000 | 136.11U', body)
-        self.assertIn('应下发：136.11 USDT', body)
+        self.assertIn('应下发：980 | 136.11U', body)
 
     def test_empty_bill(self):
         body = formatter.Formatter.format_classic_bill([], dict(deposit_cny=0, deposit_amount=0,withdraw_cny=0,withdraw_amount=0), group())
-        self.assertIn('入款：（0笔）\n 暂无入款',body)
-        self.assertIn('未下发：0 USDT', body)
+        self.assertIn('今日入款（0笔）\n暂无入款',body)
+        self.assertIn('未下发：0 | 0U', body)
 
     def test_history_and_receipt_use_selected_style(self):
         t = transaction()

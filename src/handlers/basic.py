@@ -312,7 +312,11 @@ async def private_menu(update, context):
     from telegram.ext import ApplicationHandlerStop
     msg = update.message
     if msg and msg.text:
-        if msg.text.split('@')[0] in ('/help', '帮助'):
+        if msg.text.strip().lower().lstrip('/') in ('z0', 'h0'):
+            from . import query
+            handler = query.query_okex_price if msg.text.strip().lower().lstrip('/') == 'z0' else query.query_huobi_price
+            await handler(update, context)
+        elif msg.text.split('@')[0] in ('/help', '帮助'):
             await show_help(update, context)
         else:
             await msg.reply_text(

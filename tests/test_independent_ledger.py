@@ -39,29 +39,29 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
             self.u.effective_chat.id=-20
             await basic.start_billing(self.u,self.ctx)
             for amt in ('11000','5000','2000'):
-                self.assertIn('成功',await self.send(billing.handle_deposit,'+'+amt))
-            self.assertIn('成功',await self.send(billing.handle_withdraw,'下发1000'))
+                self.assertIn('今日入款',await self.send(billing.handle_deposit,'+'+amt))
+            self.assertIn('今日下发',await self.send(billing.handle_withdraw,'下发1000'))
             result=await self.send(billing.show_bills,'账单')
-            for amount in ('应下发：2425 USDT','已下发：1000 USDT','未下发：1425 USDT'):
+            for amount in ('应下发：17460 | 2425U','已下发：7200 | 1000U','未下发：10260 | 1425U'):
                 self.assertIn(amount,result)
-            self.assertIn('1425 USDT',await self.send(billing.calendar_report,'本月账单'))
+            self.assertIn('1425U',await self.send(billing.calendar_report,'本月账单'))
             await reports.export_bills(self.u,self.ctx)
             self.assertTrue(self.msg.reply_document.call_args.kwargs['document'].getvalue().startswith(b'PK'))
             self.assertIn('已保存',await self.send(billing.save_bills,'结账'))
-            self.assertIn('总入款：0',await self.send(billing.show_bills,'账单'))
-            self.assertIn('1425 USDT',await self.send(billing.calendar_report,'今日账单'))
+            self.assertIn('总入款金额：0',await self.send(billing.show_bills,'账单'))
+            self.assertIn('1425U',await self.send(billing.calendar_report,'今日账单'))
             self.u.effective_chat.id=-19
-            self.assertIn('总入款：0',await self.send(billing.show_bills,'账单'))
+            self.assertIn('总入款金额：0',await self.send(billing.show_bills,'账单'))
 
     async def test_live_rate_failure_never_writes_at_fixed_rate(self):
         with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=None)):
             self.assertIn('未修改', await self.send(settings.set_real_time_rate, '设置实时汇率'))
         with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
             self.assertIn('已开启', await self.send(settings.set_real_time_rate, '设置实时汇率'))
-            self.assertIn('成功', await self.send(billing.handle_deposit, '+100'))
+            self.assertIn('今日入款', await self.send(billing.handle_deposit, '+100'))
         with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=None)):
             self.assertIn('本次未记账', await self.send(billing.handle_deposit, '+200'))
-            self.assertIn('成功', await self.send(billing.handle_deposit, '+200/7.3'))
+            self.assertIn('今日入款', await self.send(billing.handle_deposit, '+200/7.3'))
         async for db in get_db():
             rows = (await db.execute(select(Transaction).where(Transaction.group_id == -19))).scalars().all()
             self.assertEqual(len(rows), 2)
@@ -72,6 +72,24 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
              patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
             self.assertIn('非火币报价', await self.send(query.query_huobi_price, 'h0'))
             self.assertIn('6.6760', await self.send(query.query_okex_price, 'z0'))
+
+    async def test_requested_bill_and_auto_receipt(self):
+        await self.send(settings.set_fee_rate, '设置费率0')
+        await self.send(settings.set_exchange_rate, '设置汇率8.5')
+        deposit = await self.send(billing.handle_deposit, '+95000 龙')
+        self.assertIn('95000/8.5=11176.47   龙', deposit)
+        self.assertNotIn('入款成功', deposit)
+        final = await self.send(billing.handle_withdraw, '下发11176 此号不收款')
+        self.assertIn('11176U(94996)   此号不收款', final)
+        self.assertIn('未下发：4 | 0.47U', final)
+        self.assertEqual(final, await self.send(billing.show_bills, '账单'))
+
+    async def test_private_z0_bypasses_menu(self):
+        self.u.effective_chat.type = 'private'
+        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
+            with self.assertRaises(ApplicationHandlerStop):
+                await self.send(basic.private_menu, ' Z0 ')
+            self.assertIn('6.6760', self.msg.reply_text.call_args.args[0])
 
     async def test_non_operator(self):
         self.u.effective_user.id=1604211343
@@ -96,10 +114,12 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
         self.assertIn('calendar_report',names)
 
     async def test_group_carry_over(self):
+        await self.send(settings.set_fee_rate,'设置费率3')
+        await self.send(settings.set_exchange_rate,'设置汇率7.3')
         await self.send(billing.toggle_carry,'开启结转')
         await self.send(billing.handle_deposit,'+730/7.3')
         await self.send(billing.handle_withdraw,'下发10')
         await self.send(billing.save_bills,'结账')
-        self.assertIn('未下发：87 USDT',await self.send(billing.show_bills,'账单'))
+        self.assertIn('未下发：635.1 | 87U',await self.send(billing.show_bills,'账单'))
         await self.send(billing.toggle_carry,'关闭结转')
-        self.assertIn('未下发：0 USDT',await self.send(billing.show_bills,'账单'))
+        self.assertIn('未下发：0 | 0U',await self.send(billing.show_bills,'账单'))
