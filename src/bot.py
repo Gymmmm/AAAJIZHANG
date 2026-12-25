@@ -112,7 +112,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.request_pause_button, pattern=r'^yampausereq:[0-9a-f]{24}:\d+$'))
         # Card info collection after 排卡
         application.add_handler(MessageHandler(
-            filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,
+            filters.ChatType.GROUPS & (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,
             group_sync.collect_card_info), group=-5)
         application.add_handler(CallbackQueryHandler(group_sync.arrange_card, pattern=r'^yamcardarr:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_card, pattern=r'^yamcardcancel$'))

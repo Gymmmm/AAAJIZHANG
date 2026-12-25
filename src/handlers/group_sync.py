@@ -326,6 +326,98 @@ def _parse_card(text: str):
     return data
 
 
+def _parse_card_fields(text: str) -> dict:
+    """Parse whichever labelled card fields are present (incremental collection)."""
+    data = {}
+    for label, pat in _CARD_FIELDS:
+        m = re.search(pat, text or '')
+        if m and m.group(1).strip():
+            data[label] = m.group(1).strip()
+    return data
+
+
+def _has_card_info(data: dict) -> bool:
+    """Same criterion as _parse_card: a 卡号/银行卡号 value is required."""
+    data = data or {}
+    return bool(data.get('卡号')) and bool(data.get('姓名') or data.get('卡号'))
+
+
+_AMOUNT_LABEL = re.compile(r'(?:金额|备注)\s*[:：]\s*([^\n]+)')
+_STANDALONE_NUMBER = re.compile(
+    r'^\s*[¥￥]?\s*(\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?\s*(万|萬|[wW]|元|[kK])?\s*$'
+)
+
+
+def _digits(text) -> str:
+    return re.sub(r'\D', '', str(text or ''))
+
+
+def _looks_like_card_number(text) -> bool:
+    """A bare 16–19 digit number is a bank card number, never an amount."""
+    s = str(text or '').strip()
+    return bool(re.fullmatch(r'[\d\s]+', s)) and 16 <= len(_digits(s)) <= 19
+
+
+def _parse_amount(text: str):
+    """Amount from 「金额：xxx」/「备注：xxx」, or a standalone numeric message."""
+    text = text or ''
+    m = _AMOUNT_LABEL.search(text)
+    if m:
+        value = m.group(1).strip()
+        return value if re.search(r'\d', value) else None
+    if _STANDALONE_NUMBER.match(text) and not _looks_like_card_number(text):
+        return text.strip()
+    return None
+
+
+def _media_of(msg):
+    """Return {'file_id', 'type'} for an ID photo sent as photo or document."""
+    if msg is None:
+        return None
+    photos = getattr(msg, 'photo', None)
+    if photos:
+        return {'file_id': getattr(photos[-1], 'file_id', None), 'type': 'photo'}
+    doc = getattr(msg, 'document', None)
+    if doc:
+        return {'file_id': getattr(doc, 'file_id', None), 'type': 'document'}
+    return None
+
+
+def _norm_name(name) -> str:
+    return re.sub(r'\s+', '', str(name or ''))
+
+
+def _id_photo_keys(bid, data):
+    keys = []
+    name = _norm_name((data or {}).get('姓名'))
+    card = _digits((data or {}).get('卡号'))
+    for kind, ident in (('name', name), ('card', card)):
+        if not ident:
+            continue
+        key = _key(bid, 'id_photo', kind, ident)
+        if len(key) > 100:  # SystemConfig.key is String(100)
+            import hashlib
+            key = _key(bid, 'id_photo', kind, 'h' + hashlib.sha256(ident.encode()).hexdigest())
+        keys.append(key)
+    return keys
+
+
+async def _lookup_id_photo(db, bid, data):
+    """Previously saved ID photo for the same 姓名 or 卡号."""
+    for key in _id_photo_keys(bid, data):
+        saved = await _read(db, key)
+        if isinstance(saved, dict) and saved.get('file_id'):
+            return saved
+    return None
+
+
+async def _save_id_photo(db, bid, data, file_id, media_type):
+    if not file_id:
+        return
+    for key in _id_photo_keys(bid, data):
+        await _write(db, key, {'file_id': file_id, 'type': media_type or 'photo'})
+
+
 def _card_text(data: dict, arranged: bool = False) -> str:
     lines = [
         '身份资料待核实' if not arranged else '已排',
@@ -334,6 +426,7 @@ def _card_text(data: dict, arranged: bool = False) -> str:
         f"银行：{data.get('银行') or '—'}",
         f"卡号：{data.get('卡号') or '—'}",
         f"开户行：{data.get('开户行') or '—'}",
+        f"金额：{data.get('金额') or '—'}",
     ]
     return '\n'.join(lines)
 
@@ -352,8 +445,101 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False):
     return InlineKeyboardMarkup([row])
 
 
+def _absorb(pending: dict, msg) -> bool:
+    """Merge card fields, ID photo and amount found in msg into pending. Returns True if anything was taken."""
+    text = (getattr(msg, 'text', None) or getattr(msg, 'caption', None) or '')
+    took = False
+    fields = _parse_card_fields(text)
+    if not fields.get('卡号') and _looks_like_card_number(text):
+        fields['卡号'] = _digits(text)
+    if fields:
+        data = dict(pending.get('data') or {})
+        data.update(fields)
+        pending['data'] = data
+        took = True
+    media = _media_of(msg)
+    if media:
+        pending['has_photo'] = True
+        pending['photo_new'] = True
+        pending['photo_file_id'] = media.get('file_id')
+        pending['photo_type'] = media.get('type')
+        took = True
+    amount = _parse_amount(text)
+    if amount:
+        pending['amount'] = amount
+        took = True
+    return took
+
+
+async def _resolve_photo(db, bid, pending) -> bool:
+    """Photo is satisfied by a new upload, or by a stored file_id for the same 姓名/卡号."""
+    if pending.get('has_photo') and pending.get('photo_new'):
+        return True
+    data = pending.get('data') or {}
+    if _has_card_info(data) or data.get('姓名'):
+        saved = await _lookup_id_photo(db, bid, data)
+        if saved:
+            pending['has_photo'] = True
+            pending['photo_new'] = False
+            pending['photo_file_id'] = saved.get('file_id')
+            pending['photo_type'] = saved.get('type') or 'photo'
+            return True
+    if pending.get('has_photo') and not pending.get('photo_new'):
+        # Previously reused, but identity changed and no stored photo matches now.
+        pending['has_photo'] = False
+        pending['photo_file_id'] = None
+        pending['photo_type'] = None
+    return bool(pending.get('has_photo'))
+
+
+def _missing(pending: dict, photo_ok: bool):
+    missing = []
+    if not _has_card_info(pending.get('data') or {}):
+        missing.append('卡信息')
+    if not photo_ok:
+        missing.append('身份证照片')
+    if not pending.get('amount'):
+        missing.append('金额')
+    return missing
+
+
+def _missing_text(missing) -> str:
+    return ('还缺少：' + '、'.join(missing)
+            + '，请继续发送补齐后再生成卡片。'
+            + ('（金额可写「金额：xxx」或单独发送数字）' if '金额' in missing else '')
+            + '5 分钟内有效。')
+
+
+async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id):
+    data = dict(pending.get('data') or {})
+    data['金额'] = pending.get('amount') or ''
+    if pending.get('photo_new'):
+        await _save_id_photo(db, bid, data, pending.get('photo_file_id'), pending.get('photo_type'))
+    try:
+        notice = await msg.reply_text(
+            _card_text(data),
+            reply_markup=_card_keyboard(pair['id'], source_id),
+        )
+    except TelegramError:
+        return False
+    await _write(db, _key(bid, 'card', gid, source_id), {
+        'id': pair['id'], 'peer': pair['peer'], 'notice': notice.message_id,
+        'data': data, 'arranged': False,
+        'photo_file_id': pending.get('photo_file_id'),
+        'photo_type': pending.get('photo_type'),
+        'photo_reused': not pending.get('photo_new'),
+    })
+    await _write(db, _key(bid, 'card_pending', gid, uid), None)
+    await db.commit()
+    return True
+
+
 async def start_collect_card(update, context):
-    """Send 排卡 to start collecting. Reply to card info, or send info next."""
+    """Send 排卡 to start collecting. Reply to existing info, or send info next.
+
+    A card is generated only when 卡信息 + 身份证照片 + 金额 are all present
+    (a stored ID photo for the same 姓名/卡号 counts as the photo).
+    """
     if not _group(update):
         return
     msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
@@ -363,45 +549,35 @@ async def start_collect_card(update, context):
         pair = await _active_pair(db, bid, gid)
         if not pair:
             return await msg.reply_text('双群同步未开启，无法排卡。')
-        # If replied to a message that already has card info, generate immediately
-        source_text = ''
+        pending = {'pair': pair['id'], 'expires': time.time() + 300,
+                   'data': {}, 'has_photo': False, 'amount': None}
         source_id = msg.message_id
         if msg.reply_to_message:
-            source_text = msg.reply_to_message.text or msg.reply_to_message.caption or ''
+            _absorb(pending, msg.reply_to_message)
             source_id = msg.reply_to_message.message_id
-        data = _parse_card(source_text)
-        if data:
-            try:
-                notice = await msg.reply_text(
-                    _card_text(data),
-                    reply_markup=_card_keyboard(pair['id'], source_id),
-                )
-            except TelegramError:
+        photo_ok = await _resolve_photo(db, bid, pending)
+        missing = _missing(pending, photo_ok)
+        if not missing:
+            if await _finish_card(db, msg, bid, gid, uid, pair, pending, source_id):
                 return
-            await _write(db, _key(bid, 'card', gid, source_id), {
-                'id': pair['id'], 'peer': pair['peer'], 'notice': notice.message_id,
-                'data': data, 'arranged': False,
-            })
-            await db.commit()
             return
-        # Otherwise mark pending collection for this user
-        await _write(db, _key(bid, 'card_pending', gid, uid), {
-            'pair': pair['id'], 'expires': time.time() + 300,
-        })
+        await _write(db, _key(bid, 'card_pending', gid, uid), pending)
         await db.commit()
-        await msg.reply_text('请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）。5 分钟内有效。')
+        if msg.reply_to_message:
+            await msg.reply_text(_missing_text(missing))
+        else:
+            await msg.reply_text(
+                '请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。'
+                '三项齐全后才会生成卡片。5 分钟内有效。')
 
 
 async def collect_card_info(update, context):
-    """If user has pending collection, parse the next message as card info."""
+    """While collection is pending, gather card info, ID photo and amount from later messages."""
     if not _group(update):
         return
     msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
     text = msg.text or msg.caption or ''
     if text.strip() in ('排卡', '撤卡', '同步', '删卡'):
-        return
-    data = _parse_card(text)
-    if not data:
         return
     async with asynccontextmanager(get_db)() as db:
         pending = await _read(db, _key(bid, 'card_pending', gid, uid))
@@ -410,19 +586,17 @@ async def collect_card_info(update, context):
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pending.get('pair'):
             return
-        try:
-            notice = await msg.reply_text(
-                _card_text(data),
-                reply_markup=_card_keyboard(pair['id'], msg.message_id),
-            )
-        except TelegramError:
+        pending.setdefault('data', {})
+        if not _absorb(pending, msg):
+            return  # unrelated message: leave it to the normal handlers
+        photo_ok = await _resolve_photo(db, bid, pending)
+        missing = _missing(pending, photo_ok)
+        if not missing:
+            await _finish_card(db, msg, bid, gid, uid, pair, pending, msg.message_id)
             return
-        await _write(db, _key(bid, 'card', gid, msg.message_id), {
-            'id': pair['id'], 'peer': pair['peer'], 'notice': notice.message_id,
-            'data': data, 'arranged': False,
-        })
-        await _write(db, _key(bid, 'card_pending', gid, uid), None)
+        await _write(db, _key(bid, 'card_pending', gid, uid), pending)
         await db.commit()
+        await msg.reply_text(_missing_text(missing))
 
 
 async def arrange_card(update, context):
