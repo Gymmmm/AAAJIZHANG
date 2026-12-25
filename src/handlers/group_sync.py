@@ -1,5 +1,6 @@
 """Explicit, opt-in cross-group message/reply linking. No message deletion or ledger writes."""
 import json
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -293,3 +294,141 @@ async def confirm_pause(update, context):
             await query.edit_message_text('✅ 已记录停止确认，并反馈请求方。')
         except TelegramError:
             pass
+
+
+# ---------- Card issuance (A-group desensitized card + 排卡/已排 → B-group note) ----------
+
+_CARD_FIELDS = (
+    ('姓名', r'(?:姓名|名字)\s*[:：]\s*(.+?)(?=\n|$)'),
+    ('银行', r'(?:银行)\s*[:：]\s*(.+?)(?=\n|$)'),
+    ('卡号', r'(?:卡号|银行卡号)\s*[:：]\s*(.+?)(?=\n|$)'),
+    ('开户行', r'(?:开户行)\s*[:：]\s*(.+?)(?=\n|$)'),
+)
+
+
+def _mask_card(num: str) -> str:
+    digits = re.sub(r'\D', '', num or '')
+    if len(digits) >= 4:
+        return '****' + digits[-4:]
+    return '****'
+
+
+def _parse_card(text: str):
+    text = text or ''
+    if not re.search(r'(?:卡号|银行卡号)\s*[:：]\s*\S', text):
+        return None
+    data = {}
+    for label, pat in _CARD_FIELDS:
+        m = re.search(pat, text)
+        data[label] = m.group(1).strip() if m else ''
+    if not data.get('姓名') and not data.get('卡号'):
+        return None
+    return data
+
+
+def _card_text(data: dict, arranged: bool = False) -> str:
+    lines = [
+        '身份资料待核实' if not arranged else '已排',
+        '',
+        f"姓名：{data.get('姓名') or '—'}",
+        f"银行：{data.get('银行') or '—'}",
+        f"卡号：{_mask_card(data.get('卡号'))}",
+        f"开户行：{data.get('开户行') or '—'}",
+    ]
+    return '\n'.join(lines)
+
+
+def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False):
+    row = []
+    if not arranged:
+        row.append(InlineKeyboardButton('排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'))
+    else:
+        row.append(InlineKeyboardButton('已排', callback_data='yamcardnoop'))
+    row.append(InlineKeyboardButton('🛑 撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'))
+    return InlineKeyboardMarkup([row])
+
+
+async def maybe_create_card(update, context):
+    """Detect card info in A group and reply with desensitized card + buttons."""
+    if not _group(update):
+        return
+    msg = update.effective_message
+    text = msg.text or msg.caption or ''
+    data = _parse_card(text)
+    if not data:
+        return
+    gid, bid = update.effective_chat.id, context.bot.id
+    async with asynccontextmanager(get_db)() as db:
+        if not await is_operator(update.effective_user.id, gid, db):
+            return
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return
+        # Avoid duplicate cards for the same source message
+        existing = await _read(db, _key(bid, 'card', gid, msg.message_id))
+        if existing:
+            return
+        try:
+            notice = await msg.reply_text(
+                _card_text(data),
+                reply_markup=_card_keyboard(pair['id'], msg.message_id),
+            )
+        except TelegramError:
+            return
+        await _write(db, _key(bid, 'card', gid, msg.message_id), {
+            'id': pair['id'], 'peer': pair['peer'], 'notice': notice.message_id,
+            'data': data, 'arranged': False,
+        })
+        await db.commit()
+
+
+async def arrange_card(update, context):
+    """Mark card as 已排 and send a note-style message to B group."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    if not _group(update):
+        return await query.answer('仅限群内操作。', show_alert=True)
+    try:
+        _, pair_id, original_id = query.data.split(':')
+        original_id = int(original_id)
+    except (ValueError, AttributeError):
+        return await query.answer('卡片无效。', show_alert=True)
+    gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
+    async with asynccontextmanager(get_db)() as db:
+        if not await is_operator(uid, gid, db):
+            return await query.answer('仅限授权操作人。', show_alert=True)
+        pair = await _active_pair(db, bid, gid)
+        if not pair or pair['id'] != pair_id:
+            return await query.answer('双群同步未开启。', show_alert=True)
+        card = await _read(db, _key(bid, 'card', gid, original_id))
+        if not card or card['notice'] != query.message.message_id:
+            return await query.answer('卡片关联失效。', show_alert=True)
+        if card.get('arranged'):
+            return await query.answer('已排。')
+        # Send note to B
+        note_text = '备注\n' + _card_text(card['data'], arranged=True)
+        try:
+            note = await context.bot.send_message(
+                chat_id=pair['peer'], text=note_text,
+                reply_to_message_id=None,
+            )
+        except TelegramError:
+            return await query.answer('同步到对方群失败。', show_alert=True)
+        # Link the note as the synced message so later 撤卡 works
+        await _write(db, _key(bid, 'msg', gid, original_id),
+                     {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
+        await _write(db, _key(bid, 'msg', pair['peer'], note.message_id),
+                     {'id': pair['id'], 'peer': gid, 'message': original_id})
+        card['arranged'] = True
+        card['note'] = note.message_id
+        await _write(db, _key(bid, 'card', gid, original_id), card)
+        await db.commit()
+        try:
+            await query.edit_message_text(
+                _card_text(card['data'], arranged=True),
+                reply_markup=_card_keyboard(pair_id, original_id, arranged=True),
+            )
+        except TelegramError:
+            pass
+        await query.answer('已排，已同步备注到对方群。')
