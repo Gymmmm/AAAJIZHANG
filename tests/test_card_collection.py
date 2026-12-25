@@ -537,6 +537,84 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]['金额'], '20万')
 
+    async def test_archive_list_has_add_button_and_starts_collection(self):
+        await self.call(group_sync.show_card_archive, '卡资料')
+        text, kb = self.notices[-1]
+        self.assertIn('暂无卡资料', text)
+        self.assertEqual([b.text for row in kb.inline_keyboard for b in row], ['➕ 新增'])
+        await self.make_card()
+        self.notices.clear()
+        await self.call(group_sync.show_card_archive, '卡资料')
+        kb = self.notices[-1][1]
+        self.assertEqual(kb.inline_keyboard[-1][0].text, '➕ 新增')
+        self.assertEqual(kb.inline_keyboard[-1][0].callback_data, 'yamcardnew')
+        upd, q = self.cb('yamcardnew')
+        await group_sync.new_card_entry(upd, self.ctx)
+        prompt = q.edit_message_text.call_args.args[0]
+        self.assertIn('请发送发卡信息', prompt)
+        p = await self.pending()
+        self.assertEqual(p['data'], {})
+        self.assertGreater(p['expires'], __import__('time').time() + 1500)
+
+    async def _detail_delete_button(self):
+        upd, q = self.cb('yamcardview:0')
+        await group_sync.view_card_archive(upd, self.ctx)
+        kb = q.edit_message_text.call_args.kwargs['reply_markup']
+        return [[b for b in row] for row in kb.inline_keyboard]
+
+    async def test_archive_delete_confirmation_cancel_and_confirm(self):
+        await self.make_card()
+        rows = await self._detail_delete_button()
+        self.assertEqual([[b.text for b in row] for row in rows], [['🗑 删除'], ['⬅️ 返回列表']])
+        del_cb = rows[0][0].callback_data
+        self.assertLessEqual(len(del_cb.encode()), 64)
+        upd, q = self.cb(del_cb)
+        await group_sync.delete_archive_prompt(upd, self.ctx)
+        self.assertEqual(q.edit_message_text.call_args.args[0], '确认删除「张三（工商银行）」的卡资料？')
+        kb = q.edit_message_text.call_args.kwargs['reply_markup']
+        self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['✅ 确认', '❌ 取消'])
+        self.assertEqual(len(await self.archive()), 1)
+        ok_cb, no_cb = [b.callback_data for b in kb.inline_keyboard[0]]
+        upd, q = self.cb(no_cb)
+        await group_sync.cancel_archive_delete(upd, self.ctx)
+        self.assertIn('姓名：张三', q.edit_message_text.call_args.args[0])
+        self.assertEqual(len(await self.archive()), 1)
+        upd, q = self.cb(ok_cb)
+        await group_sync.confirm_archive_delete(upd, self.ctx)
+        done = q.edit_message_text.call_args.args[0]
+        self.assertTrue(done.startswith('已删除「张三（工商银行）」的卡资料。'), done)
+        kb = q.edit_message_text.call_args.kwargs['reply_markup']
+        self.assertEqual([b.text for row in kb.inline_keyboard for b in row], ['➕ 新增'])
+        self.assertEqual(await self.archive(), [])
+        async with self.sessions() as db:
+            self.assertIsNone(await group_sync._lookup_id_photo(db, 900, {'姓名': '张三', '卡号': '6222021234567890123'}))
+        self.notices.clear()
+        await self.call(group_sync.show_card_archive, '卡资料')
+        self.assertIn('暂无卡资料', self.notices[-1][0])
+        self.notices.clear()
+        await self.call(group_sync.start_collect_card, '排卡')
+        kb = self.notices[-1][1]
+        labels = [b.text for row in kb.inline_keyboard for b in row] if kb else []
+        self.assertFalse(any('张三' in l for l in labels), labels)
+        # historical card records are untouched
+        self.assertEqual(len(await self.cards()), 1)
+
+    async def test_archive_add_and_delete_blocked_in_b_group(self):
+        await self.make_card()
+        token = group_sync._archive_token((await self.archive())[0])
+        for data, handler in (('yamcardnew', group_sync.new_card_entry),
+                              (f'yamcarddel:0:{token}', group_sync.delete_archive_prompt),
+                              (f'yamcarddelok:0:{token}', group_sync.confirm_archive_delete),
+                              (f'yamcarddelno:0:{token}', group_sync.cancel_archive_delete),
+                              ('yamcardlist', group_sync.show_archive_list)):
+            upd, q = self.cb(data, gid=-5126602361)
+            await handler(upd, self.ctx)
+            self.assertEqual(q.answer.call_args.args[0], '仅限 A 群操作', data)
+        self.assertEqual(len(await self.archive()), 1)
+        m = self.msg(text='卡资料')
+        await group_sync.show_card_archive(self.update(m, gid=-5126602361), self.ctx)
+        self.assertEqual(self.last(), '仅限 A 群操作')
+
     # (c) 排卡 saved identity flow
     async def test_paika_lists_saved_names_and_new_card_button(self):
         await self.make_card()
@@ -1042,7 +1120,7 @@ class IdentityLabelBankTests(ArchiveAndQuickSelectTests):
         await self._seed_two()
         await self.call(group_sync.show_card_archive, '卡资料')
         labels = [b.text for row in self.notices[-1][1].inline_keyboard for b in row]
-        self.assertEqual(labels, ['1. 张自尧（湖北农村信用社）', '2. 杨麒麟（工商银行）'])
+        self.assertEqual(labels, ['1. 张自尧（湖北农村信用社）', '2. 杨麒麟（工商银行）', '➕ 新增'])
         for l in labels:
             self.assertNotIn('8405', l)
             self.assertNotIn('7184', l)

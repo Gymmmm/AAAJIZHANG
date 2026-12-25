@@ -917,7 +917,18 @@ async def _load_archive(db, bid, gid):
             'ts': stamp,
         })
     legacy.sort(key=lambda x: x.get('ts') or 0, reverse=True)
-    return items + legacy
+    deleted = await _read(db, _archive_deleted_key(bid, gid))
+    deleted = set(deleted) if isinstance(deleted, list) else set()
+    return [x for x in items + legacy if _identity_id(x) not in deleted]
+
+
+def _archive_deleted_key(bid, gid):
+    return _key(bid, 'card_archive_del', gid)
+
+
+def _archive_token(item) -> str:
+    import hashlib
+    return hashlib.sha256(_identity_id(item).encode()).hexdigest()[:10]
 
 
 async def _archive_card(db, bid, gid, data, pending):
@@ -934,6 +945,10 @@ async def _archive_card(db, bid, gid, data, pending):
         }
         items = [x for x in items if not ident or _identity_id(x) != ident]
         items.insert(0, entry)
+        if ident:
+            deleted = await _read(db, _archive_deleted_key(bid, gid))
+            if isinstance(deleted, list) and ident in deleted:
+                await _write(db, _archive_deleted_key(bid, gid), [d for d in deleted if d != ident])
         await _write(db, _archive_key(bid, gid), items[:200])
         await db.commit()
     except Exception:
@@ -953,7 +968,22 @@ def _identity_label(item) -> str:
 def _archive_list_keyboard(items):
     rows = [[InlineKeyboardButton(f'{i + 1}. {_identity_label(x)}', callback_data=f'yamcardview:{i}')]
             for i, x in enumerate(items[:50])]
+    rows.append([InlineKeyboardButton('➕ 新增', callback_data='yamcardnew')])
     return InlineKeyboardMarkup(rows)
+
+
+def _archive_list_text(items) -> str:
+    if not items:
+        return '📇 本群暂无卡资料。\n点击「➕ 新增」录入新卡。'
+    return f'📇 本群卡资料（共 {len(items)} 条，最新在前）\n点击查看详情。'
+
+
+def _archive_detail_keyboard(index, item):
+    token = _archive_token(item)
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton('🗑 删除', callback_data=f'yamcarddel:{index}:{token}')],
+        [InlineKeyboardButton('⬅️ 返回列表', callback_data='yamcardlist')],
+    ])
 
 
 def _identity_detail_text(item) -> str:
@@ -980,13 +1010,12 @@ async def show_card_archive(update, context):
         return
     msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
+        if _is_b_group(gid):
+            return await msg.reply_text(A_GROUP_ONLY_TEXT)
         if not await is_operator(uid, gid, db):
             return await msg.reply_text('只有授权操作人可以查看卡资料。')
         items = await _load_archive(db, bid, gid)
-    if not items:
-        return await msg.reply_text('本群暂无卡资料。')
-    await msg.reply_text(f'📇 本群卡资料（共 {len(items)} 条，最新在前）\n点击查看详情。',
-                         reply_markup=_archive_list_keyboard(items))
+    await msg.reply_text(_archive_list_text(items), reply_markup=_archive_list_keyboard(items))
 
 
 async def view_card_archive(update, context):
@@ -1001,6 +1030,8 @@ async def view_card_archive(update, context):
     except (ValueError, IndexError):
         return await query.answer('卡资料无效。', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
+        if _is_b_group(gid):
+            return await query.answer(A_GROUP_ONLY_TEXT, show_alert=True)
         if not await is_operator(uid, gid, db):
             return await query.answer('仅限授权操作人。', show_alert=True)
         items = await _load_archive(db, bid, gid)
@@ -1008,10 +1039,131 @@ async def view_card_archive(update, context):
         return await query.answer('卡资料已更新，请重新发送「卡资料」。', show_alert=True)
     try:
         await query.edit_message_text(_identity_detail_text(items[index]),
-                                      reply_markup=_archive_list_keyboard(items))
+                                      reply_markup=_archive_detail_keyboard(index, items[index]))
     except TelegramError:
         pass
     await query.answer()
+
+
+async def _archive_callback_item(update, context, db):
+    """Resolve a 卡资料 detail callback to (gid, bid, items, index). Answers and returns None on failure."""
+    query = update.callback_query
+    ids = await _callback_guard(update, context, db)
+    if not ids:
+        return None
+    gid, bid, uid = ids
+    parts = query.data.split(':')
+    try:
+        index = int(parts[1])
+    except (ValueError, IndexError):
+        await query.answer('卡资料无效。', show_alert=True)
+        return None
+    items = await _load_archive(db, bid, gid)
+    token = parts[2] if len(parts) > 2 else None
+    if token and not (0 <= index < len(items) and _archive_token(items[index]) == token):
+        index = next((i for i, x in enumerate(items) if _archive_token(x) == token), -1)
+    if index < 0 or index >= len(items):
+        await query.answer('卡资料已更新，请重新发送「卡资料」。', show_alert=True)
+        return None
+    return gid, bid, items, index
+
+
+async def _edit_query_text(query, text, markup):
+    try:
+        await query.edit_message_text(text, reply_markup=markup)
+    except TelegramError:
+        pass
+
+
+async def show_archive_list(update, context):
+    """⬅️ 返回列表: back to the 卡资料 list."""
+    query = update.callback_query
+    if not query:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        items = await _load_archive(db, bid, gid)
+    await _edit_query_text(query, _archive_list_text(items), _archive_list_keyboard(items))
+    await query.answer()
+
+
+async def delete_archive_prompt(update, context):
+    """🗑 删除 on a 卡资料 detail page: ask for confirmation first."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _archive_callback_item(update, context, db)
+        if not got:
+            return
+        gid, bid, items, index = got
+    item = items[index]
+    token = _archive_token(item)
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton('✅ 确认', callback_data=f'yamcarddelok:{index}:{token}'),
+        InlineKeyboardButton('❌ 取消', callback_data=f'yamcarddelno:{index}:{token}'),
+    ]])
+    await _edit_query_text(query, f'确认删除「{_identity_label(item)}」的卡资料？', markup)
+    await query.answer('确认删除？')
+
+
+async def cancel_archive_delete(update, context):
+    """❌ 取消: restore the 卡资料 detail page."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _archive_callback_item(update, context, db)
+        if not got:
+            return
+        gid, bid, items, index = got
+    await _edit_query_text(query, _identity_detail_text(items[index]),
+                           _archive_detail_keyboard(index, items[index]))
+    await query.answer('已取消删除。')
+
+
+async def _forget_unused_photo(db, bid, removed, remaining):
+    """Drop saved ID-photo index entries of a deleted profile unless another profile still uses them."""
+    still_used = set()
+    for other in remaining:
+        still_used.update(_id_photo_keys(bid, other))
+    for key in _id_photo_keys(bid, removed):
+        if key not in still_used:
+            await _write(db, key, None)
+
+
+async def confirm_archive_delete(update, context):
+    """✅ 确认: remove the profile from the saved 卡资料 (historical cards untouched)."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _archive_callback_item(update, context, db)
+        if not got:
+            return
+        gid, bid, items, index = got
+        removed = items[index]
+        ident = _identity_id(removed)
+        stored = await _read(db, _archive_key(bid, gid))
+        stored = [x for x in stored if isinstance(x, dict)] if isinstance(stored, list) else []
+        stored = [x for x in stored if _identity_id(x) != ident]
+        await _write(db, _archive_key(bid, gid), stored)
+        deleted = await _read(db, _archive_deleted_key(bid, gid))
+        deleted = list(deleted) if isinstance(deleted, list) else []
+        if ident and ident not in deleted:
+            deleted.append(ident)
+        await _write(db, _archive_deleted_key(bid, gid), deleted[-500:])
+        remaining = [x for i, x in enumerate(items) if i != index]
+        await _forget_unused_photo(db, bid, removed, remaining)
+        await db.commit()
+    await _edit_query_text(
+        query,
+        f'已删除「{_identity_label(removed)}」的卡资料。\n\n' + _archive_list_text(remaining),
+        _archive_list_keyboard(remaining))
+    await query.answer('已删除。')
 
 
 def _saved_identity_keyboard(items):
