@@ -2579,3 +2579,82 @@ class SpaceSeparatedAndPrivateListTests(PrivateArchiveTests):
 for _n in dir(PrivateArchiveTests):
     if _n.startswith('test_'):
         setattr(SpaceSeparatedAndPrivateListTests, _n, None)
+
+
+class RemarkTagTests(PrivateArchiveTests):
+    SAMPLE = '🎀1\n姓名 李见邦\n开户行 襄城胜利街支行\n卡号 6212261804007121126\n银行 中国工商银行\n5内'
+
+    async def _make_tagged(self):
+        self.bot.send_photo = AsyncMock(side_effect=lambda **kw: NS(message_id=700 + self.seq))
+        self.bot.send_message = AsyncMock(side_effect=lambda **kw: NS(message_id=800 + self.seq))
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, self.SAMPLE)
+        self.bot.send_photo.reset_mock()
+        await self.call(group_sync.collect_card_info, None, photo=self.photo('PHL'))
+        cards = await self.cards()
+        k = max(cards, key=lambda k: int(k.rsplit(':', 1)[1]))
+        return int(k.rsplit(':', 1)[1]), cards[k]
+
+    def _card(self, cards, oid):
+        return cards[[k for k in cards if k.endswith(f':{oid}')][0]]
+
+    async def test_tag_line_saved_as_remark_and_shown_on_buttons(self):
+        oid, card = await self._make_tagged()
+        data = card['data']
+        self.assertEqual(data['金额'], '5万内')
+        self.assertEqual(data['备注'], '🎀1')
+        self.assertEqual(data['姓名'], '李见邦')
+        cards_sent = [(t, k) for t, k in self.notices if t.startswith('姓名：')]
+        self.assertTrue(cards_sent, self.notices)
+        body, kb = cards_sent[-1]
+        self.assertNotIn('🎀1', body)
+        self.assertEqual(kb.inline_keyboard[0][0].text, '📝 🎀1 5万内')
+        arch = next(x for x in await self.archive() if x['姓名'] == '李见邦')
+        self.assertEqual(arch['备注'], '🎀1')
+        self.assertEqual(arch['金额'], '5万内')
+        self.assertIn('备注：🎀1', group_sync._identity_detail_text(arch))
+        self.bot.send_photo.reset_mock()
+        self.bot.send_message.reset_mock()
+        upd, q = self.cb(f"yamcardarr:{card['id']}:{oid}", message_id=card['notice'])
+        upd.callback_query.edit_message_reply_markup = AsyncMock()
+        await group_sync.arrange_card(upd, self.ctx)
+        b_calls = self.bot.send_photo.call_args_list + self.bot.send_message.call_args_list
+        b = [c.kwargs for c in b_calls if c.kwargs.get('chat_id') == -2][-1]
+        self.assertEqual(b['reply_markup'].inline_keyboard[0][0].text, '📝 🎀1 5万内')
+        self.assertNotIn('🎀1', b.get('caption') or b.get('text') or '')
+        card = self._card(await self.cards(), oid)
+        self.bot.edit_message_reply_markup.reset_mock()
+        upd, q = self.cb(f"yamcardpriook:{card['id']}:{oid}", message_id=card['notice'])
+        await group_sync.master_priority_confirm(upd, self.ctx)
+        card = self._card(await self.cards(), oid)
+        self.assertEqual(card['data'].get('备注'), '🎀1')
+        mk = [c.kwargs['reply_markup'] for c in self.bot.edit_message_reply_markup.call_args_list
+              if c.kwargs.get('message_id') == card['notice']]
+        self.assertTrue(mk)
+        self.assertEqual(mk[-1].inline_keyboard[0][0].text, '🌟 🎀1 5万内 麻烦优先排单')
+        upd, q = self.cb(f"yamcardrmk:{card['id']}:{oid}", message_id=card['notice'])
+        await group_sync.master_remark_edit(upd, self.ctx)
+        await self.call(group_sync.collect_card_info, '8万内')
+        card = self._card(await self.cards(), oid)
+        self.assertEqual(card['data'].get('备注'), '🎀1')
+        self.assertEqual(card['data'].get('金额'), '8万内')
+        self.assertEqual(group_sync._remark_label(card['data']), '🌟 🎀1 8万内 麻烦优先排单')
+
+    async def test_private_archive_add_keeps_tag_remark(self):
+        upd, q = self.pcb('yamcardnew')
+        await group_sync.new_card_entry(upd, self.ctx)
+        await self.pcall(self.SAMPLE)
+        await self.pcall(None, photo=self.photo('PHLJ'))
+        arch = next(x for x in await self.a_archive() if x['姓名'] == '李见邦')
+        self.assertEqual(arch['备注'], '🎀1')
+        self.assertEqual(arch['金额'], '5万内')
+
+    async def test_plain_card_remark_unchanged(self):
+        self.assertEqual(group_sync._remark_label({'金额': '5万内'}), '📝 5万内')
+        self.assertEqual(group_sync._remark_label({'金额': '5万内', '优先': True}), '🌟 5万内 麻烦优先排单')
+        self.assertEqual(group_sync._extra_remark_lines(CARD + '\n金额：5万内'), [])
+
+
+for _n in dir(YamV3Tests):
+    if _n.startswith('test_'):
+        setattr(RemarkTagTests, _n, None)

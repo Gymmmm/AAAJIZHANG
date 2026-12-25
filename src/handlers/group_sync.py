@@ -767,9 +767,11 @@ def _remark_label(data, withdrawn=False) -> str:
     if withdrawn or data.get('withdrawn'):
         return WITHDRAWN_REMARK
     amount = str(data.get('金额') or '').strip()
+    note = str(data.get('备注') or '').strip()
+    shown = ' '.join(p for p in (note, amount) if p) or '—'
     if data.get('优先'):
-        return f"🌟 {amount or '—'}{PRIORITY_SUFFIX}"
-    return f"📝 {amount or '—'}"
+        return f"🌟 {shown}{PRIORITY_SUFFIX}"
+    return f"📝 {shown}"
 
 
 def _b_note_keyboard(pair_id, original_id, data, withdrawn=False):
@@ -788,7 +790,8 @@ WITHDRAW_SENT_TEXT = '🛑 撤卡通知已发送，等待确认；原消息未�
 def _b_remark(data: dict) -> str:
     amount = str(data.get('金额') or '').strip()
     extra = str(data.get('B备注') or '').strip()
-    parts = [p for p in (amount, extra) if p]
+    note = str(data.get('备注') or '').strip()
+    parts = [p for p in (note, amount, extra) if p]
     return ' '.join(parts) if parts else '—'
 
 
@@ -901,7 +904,34 @@ def _absorb(pending: dict, msg) -> bool:
     if amount:
         pending['amount'] = amount
         took = True
+    extras = _extra_remark_lines(text)
+    if extras and (fields or amount or media):
+        data = dict(pending.get('data') or {})
+        old = [x for x in str(data.get('备注') or '').split(' ') if x]
+        for line in extras:
+            if line not in old:
+                old.append(line)
+        data['备注'] = ' '.join(old)
+        pending['data'] = data
+        took = True
     return took
+
+
+def _extra_remark_lines(text) -> list:
+    """Non-empty lines that are not card fields or an amount (e.g. 「🎀1」) become the card 备注."""
+    out = []
+    for line in (text or '').splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if re.match(r'^(?:姓名|名字|开户行|卡号|银行卡号|银行|金额|备注)(?:\s*[:：]|\s|$)', s):
+            continue
+        if _parse_amount(s):
+            continue
+        if s in ('排卡', '撤卡', '同步', '删卡', '纠错', '卡资料', '当日排卡'):
+            continue
+        out.append(s)
+    return out
 
 
 async def _resolve_photo(db, bid, pending) -> bool:
@@ -1192,6 +1222,7 @@ async def _load_archive(db, bid, gid):
         legacy.append({
             '姓名': data.get('姓名', ''), '银行': data.get('银行', ''), '卡号': data.get('卡号', ''),
             '开户行': data.get('开户行', ''), '金额': data.get('金额', ''),
+            '备注': data.get('备注', ''),
             'photo_file_id': card.get('photo_file_id'), 'photo_type': card.get('photo_type'),
             'ts': stamp,
         })
@@ -1218,6 +1249,7 @@ async def _archive_card(db, bid, gid, data, pending):
         entry = {
             '姓名': data.get('姓名', ''), '银行': data.get('银行', ''), '卡号': data.get('卡号', ''),
             '开户行': data.get('开户行', ''), '金额': data.get('金额', ''),
+            '备注': data.get('备注', '') or (old or {}).get('备注', ''),
             'photo_file_id': pending.get('photo_file_id') or (old or {}).get('photo_file_id'),
             'photo_type': pending.get('photo_type') or (old or {}).get('photo_type'),
             'ts': time.time(),
@@ -1284,6 +1316,10 @@ def _identity_detail_text(item) -> str:
         f"卡号：{item.get('卡号') or '—'}",
         f"开户行：{item.get('开户行') or '—'}",
         f"金额：{item.get('金额') or '—'}",
+    ]
+    if str(item.get('备注') or '').strip():
+        lines.append(f"备注：{item.get('备注').strip()}")
+    lines += [
         '身份证：' + ('有' if item.get('photo_file_id') else '无'),
     ]
     return '\n'.join(lines)
@@ -1652,7 +1688,7 @@ def _confirm_keyboard(index):
 
 
 async def _identity_pending(db, bid, pair, item, uid_amount=None):
-    data = {k: item.get(k, '') or '' for k in ('姓名', '银行', '卡号', '开户行')}
+    data = {k: item.get(k, '') or '' for k in ('姓名', '银行', '卡号', '开户行', '备注')}
     if not data.get('银行'):
         data['银行'] = _bank_from_branch(data.get('开户行'))
     pending = {'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
