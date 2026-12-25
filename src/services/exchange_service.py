@@ -54,6 +54,55 @@ class ExchangeService:
             logger.warning("%s price unavailable: %s", source, type(exc).__name__)
             return None
 
+    C2C_URL = "https://www.okx.com/v3/c2c/tradingOrders/books"
+    C2C_PARAMS = {
+        "quoteCurrency": "CNY", "baseCurrency": "USDT", "side": "sell",
+        "paymentMethod": "all", "userType": "all", "showTrade": "false",
+        "receivingAds": "false", "showFollow": "false",
+        "showAlreadyTraded": "false", "isAbleFilter": "false",
+    }
+    C2C_HEADERS = {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/120.0 Safari/537.36"),
+        "Accept": "application/json",
+    }
+    _c2c_cache = None  # (timestamp, list)
+
+    @classmethod
+    async def get_okex_c2c_top10(cls) -> Optional[list]:
+        """欧易 C2C 商家出售 USDT 实时挂单 Top10（30 秒缓存）"""
+        cached = cls._c2c_cache
+        if cached and time.monotonic() - cached[0] < cls.PRICE_TTL_SECONDS:
+            return list(cached[1])
+        try:
+            async with httpx.AsyncClient(timeout=10.0, headers=cls.C2C_HEADERS) as client:
+                response = await client.get(cls.C2C_URL, params=cls.C2C_PARAMS)
+                response.raise_for_status()
+                data = response.json()
+            if str(data.get("code")) != "0":
+                return None
+            sell = (data.get("data") or {}).get("sell") or []
+            items = []
+            for row in sell[:10]:
+                raw = row.get("price")
+                value = float(raw)
+                if not math.isfinite(value) or value <= 0:
+                    continue
+                price_str = str(raw).strip()
+                items.append({
+                    "price": value,
+                    "price_str": price_str or f"{value:.2f}",
+                    "nick_name": str(row.get("nickName") or "").strip(),
+                })
+            if not items:
+                return None
+            cls._c2c_cache = (time.monotonic(), items)
+            return list(items)
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError) as exc:
+            logger.warning("okx c2c top10 unavailable: %s", type(exc).__name__)
+            return None
+
     @classmethod
     async def get_huobi_usdt_price(cls) -> Optional[float]:
         return await cls._get_price("huobi")

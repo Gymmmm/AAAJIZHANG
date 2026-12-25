@@ -37,13 +37,61 @@ async def query_huobi_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await update.message.reply_text("❌ 火币及欧易参考汇率暂不可用，请稍后重试。")
 
+Z_AMOUNT_RE = re.compile(r'(?i)^\s*/?z(\d+(?:\.\d+)?)\s*$')
+C2C_REFERENCE_INDEX = 2  # 第 3 条（03)）作为参考价
+
+
+def _format_amount(amount: float) -> str:
+    if amount == int(amount):
+        return str(int(amount))
+    return f"{amount:.10f}".rstrip("0").rstrip(".")
+
+
+def _format_result(amount: float, result: float) -> str:
+    if amount == 0:
+        return "0"
+    rounded = round(result, 2)
+    if rounded == int(rounded):
+        return str(int(rounded))
+    return f"{rounded:.2f}"
+
+
+def format_okex_c2c_top10(top10: list, amount: float = 0) -> str:
+    ref_index = C2C_REFERENCE_INDEX if len(top10) > C2C_REFERENCE_INDEX else len(top10) - 1
+    lines = ["欧易 => 所有商家实时交易汇率Top10", ""]
+    for i, item in enumerate(top10, start=1):
+        line = f"{i:02d})  {item['price_str']}  {item['nick_name']}"
+        if i - 1 == ref_index:
+            line += "    👈"
+        lines.append(line)
+    ref = top10[ref_index]
+    ref_price = float(ref["price"])
+    result = amount / ref_price if ref_price else 0
+    lines += ["", f"💰 {_format_amount(amount)} / {ref['price_str']} = {_format_result(amount, result)}"]
+    return "\n".join(lines)
+
+
 async def query_okex_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """查询欧易U价"""
+    """查询欧易 C2C 商家实时汇率 Top10（z0 / z<金额>）"""
     if not update.message:
+        return
+    amount = 0.0
+    match = Z_AMOUNT_RE.match(update.message.text or "")
+    if match:
+        try:
+            amount = float(match.group(1))
+        except ValueError:
+            amount = 0.0
+    top10 = await ExchangeService.get_okex_c2c_top10()
+    if top10:
+        await update.message.reply_text(format_okex_c2c_top10(top10, amount))
         return
     price = await ExchangeService.get_okex_usdt_price()
     if price:
-        await update.message.reply_text(f"💰 欧易 USDT/CNY 指数参考价： ¥{price:.4f}")
+        message = f"💰 欧易 USDT/CNY 指数参考价： ¥{price:.4f}"
+        if amount:
+            message += f"\n💰 {_format_amount(amount)} / {price:.4f} = {_format_result(amount, amount / price)}"
+        await update.message.reply_text(message)
     else:
         await update.message.reply_text("❌ 获取欧易价格失败")
 
