@@ -780,3 +780,67 @@ class PhotoCardLayoutTests(CardCollectionTests):
 for _n in dir(CardCollectionTests):
     if _n.startswith('test_'):
         setattr(PhotoCardLayoutTests, _n, None)
+
+
+class LegacyBankExtractionTests(PhotoCardLayoutTests):
+    LEGACY = {'姓名': '张自尧', '银行': '', '卡号': '6224 1212 5200 8405',
+              '开户行': '湖北农村信用社九集支行', '金额': '5万内',
+              'photo_file_id': 'PHZZY', 'photo_type': 'photo', 'ts': 1}
+
+    async def seed_legacy(self):
+        async with self.sessions() as db:
+            await group_sync._write(db, 'group_sync:900:card_archive:-1', [dict(self.LEGACY)])
+            await db.commit()
+
+    def test_summary_and_detail_extract_bank(self):
+        summary = group_sync._identity_summary_text(self.LEGACY)
+        self.assertIn('银行：湖北农村信用社', summary)
+        self.assertIn('开户行：湖北农村信用社九集支行', summary)
+        self.assertNotIn('银行：—', summary)
+        detail = group_sync._identity_detail_text(self.LEGACY)
+        self.assertIn('银行：湖北农村信用社', detail)
+        self.assertNotIn('银行：—', detail)
+        no_bank = {'姓名': '甲', '银行': '', '卡号': '1', '开户行': '某某支行'}
+        self.assertNotIn('银行', group_sync._identity_summary_text(no_bank))
+        self.assertNotIn('银行', group_sync._identity_detail_text(no_bank))
+
+    async def test_click_name_shows_extracted_bank(self):
+        await self.seed_legacy()
+        upd, q = self.cb('yamcardsel:0', 700, media=False)
+        await group_sync.select_saved_identity(upd, self.ctx)
+        summary = q.edit_message_text.call_args.args[0]
+        self.assertIn('银行：湖北农村信用社', summary)
+        self.assertNotIn('银行：—', summary)
+
+    async def test_card_archive_detail_shows_extracted_bank(self):
+        await self.seed_legacy()
+        upd, q = self.cb('yamcardview:0', 700, media=False)
+        await group_sync.view_card_archive(upd, self.ctx)
+        detail = q.edit_message_text.call_args.args[0]
+        self.assertIn('银行：湖北农村信用社', detail)
+        self.assertNotIn('银行：—', detail)
+
+    async def test_confirm_legacy_generates_photo_card_with_bank(self):
+        self.media_msg_setup()
+        await self.seed_legacy()
+        upd, q = self.cb('yamcardok:0', 700, media=False)
+        async def reply_media(caption=None, reply_markup=None, **kw):
+            self.notices.append((caption, reply_markup))
+            return NS(message_id=6001)
+        q.message.reply_photo = AsyncMock(side_effect=reply_media)
+        q.message.reply_document = AsyncMock(side_effect=reply_media)
+        await group_sync.confirm_saved_identity(upd, self.ctx)
+        q.message.reply_photo.assert_awaited_once()
+        kw = q.message.reply_photo.call_args.kwargs
+        self.assertEqual(kw['photo'], 'PHZZY')
+        self.assertIn('银行：湖北农村信用社', kw['caption'])
+        self.assertNotIn('银行：—', kw['caption'])
+        self.assertIn('金额：5万内', kw['caption'])
+        stored = list((await self.cards()).values())
+        self.assertEqual(stored[-1]['photo_file_id'], 'PHZZY')
+        self.assertEqual(stored[-1]['data']['银行'], '湖北农村信用社')
+
+
+for _n in dir(CardCollectionTests) + dir(PhotoCardLayoutTests):
+    if _n.startswith('test_'):
+        setattr(LegacyBankExtractionTests, _n, None)

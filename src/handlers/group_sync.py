@@ -599,6 +599,10 @@ async def _resolve_photo(db, bid, pending) -> bool:
     """Photo is satisfied by a new upload, or by a stored file_id for the same 姓名/卡号."""
     if pending.get('has_photo') and pending.get('photo_new'):
         return True
+    if pending.get('photo_from_archive') and pending.get('photo_file_id'):
+        # Photo saved with this archived identity stays attached to it.
+        pending['has_photo'] = True
+        return True
     data = pending.get('data') or {}
     if _has_card_info(data) or data.get('姓名'):
         saved = await _lookup_id_photo(db, bid, data)
@@ -791,16 +795,21 @@ def _archive_list_keyboard(items):
 
 
 def _identity_detail_text(item) -> str:
-    return '\n'.join([
+    lines = [
         '📇 卡资料',
         '',
         f"姓名：{item.get('姓名') or '—'}",
-        f"银行：{item.get('银行') or '—'}",
+    ]
+    bank = _card_bank(item)
+    if bank:
+        lines.append(f"银行：{bank}")
+    lines += [
         f"卡号：{item.get('卡号') or '—'}",
         f"开户行：{item.get('开户行') or '—'}",
         f"金额：{item.get('金额') or '—'}",
         '身份证：' + ('有' if item.get('photo_file_id') else '无'),
-    ])
+    ]
+    return '\n'.join(lines)
 
 
 async def show_card_archive(update, context):
@@ -852,14 +861,18 @@ def _saved_identity_keyboard(items):
 
 def _identity_summary_text(item) -> str:
     card = item.get('卡号') or ''
-    return '\n'.join([
+    lines = [
         '请确认排卡信息：',
         f"姓名：{item.get('姓名') or '—'}",
-        f"银行：{item.get('银行') or '—'}",
-        f"卡号：{card or '—'}",
-        f"上次金额：{item.get('金额') or '—'}",
-    ])
-
+    ]
+    bank = _card_bank(item)
+    if bank:
+        lines.append(f"银行：{bank}")
+    lines.append(f"卡号：{card or '—'}")
+    if item.get('开户行'):
+        lines.append(f"开户行：{item.get('开户行')}")
+    lines.append(f"上次金额：{item.get('金额') or '—'}")
+    return '\n'.join(lines)
 
 def _confirm_keyboard(index):
     return InlineKeyboardMarkup([[
@@ -870,10 +883,12 @@ def _confirm_keyboard(index):
 
 async def _identity_pending(db, bid, pair, item, uid_amount=None):
     data = {k: item.get(k, '') or '' for k in ('姓名', '银行', '卡号', '开户行')}
+    if not data.get('银行'):
+        data['银行'] = _bank_from_branch(data.get('开户行'))
     pending = {'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                'data': data, 'has_photo': False, 'amount': uid_amount}
     if item.get('photo_file_id'):
-        pending.update(has_photo=True, photo_new=False,
+        pending.update(has_photo=True, photo_new=False, photo_from_archive=True,
                        photo_file_id=item.get('photo_file_id'), photo_type=item.get('photo_type') or 'photo')
     else:
         saved = await _lookup_id_photo(db, bid, data)
