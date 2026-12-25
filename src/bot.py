@@ -108,6 +108,12 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
         application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
         application.add_handler(MessageHandler(filters.Regex(r'^排卡$'), group_sync.start_collect_card))
+        application.add_handler(MessageHandler(filters.Regex(r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$'), group_sync.show_card_archive))
+        application.add_handler(CallbackQueryHandler(group_sync.view_card_archive, pattern=r'^yamcardview:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.select_saved_identity, pattern=r'^yamcardsel:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.new_card_entry, pattern=r'^yamcardnew$'))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_saved_identity, pattern=r'^yamcardok:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.edit_saved_amount, pattern=r'^yamcardedit:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_pause, pattern=r'^yampause:[0-9a-f]{24}$'))
         application.add_handler(CallbackQueryHandler(group_sync.request_pause_button, pattern=r'^yampausereq:[0-9a-f]{24}:\d+$'))
         # Card info collection after 排卡

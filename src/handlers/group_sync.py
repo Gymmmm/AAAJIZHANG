@@ -11,6 +11,8 @@ from ..models import SystemConfig, get_db
 from .operator import require_manager, is_operator
 
 PAIR_TTL = 600
+CARD_PENDING_TTL = 1800  # 30 minutes; refreshed on every partial submission
+CARD_PENDING_GRACE = 24 * 3600  # expired collections can still be continued within 24h
 
 
 def _key(bot, kind, *parts):
@@ -575,10 +577,10 @@ def _missing_text(missing) -> str:
     return ('还缺少：' + '、'.join(missing)
             + '，请继续发送补齐后再生成卡片。'
             + ('（金额可写「金额：xxx」或单独发送数字）' if '金额' in missing else '')
-            + '5 分钟内有效。')
+            + '30 分钟内有效。')
 
 
-async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id):
+async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context=None):
     data = dict(pending.get('data') or {})
     data['金额'] = pending.get('amount') or ''
     if pending.get('photo_new'):
@@ -597,9 +599,351 @@ async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id):
         'photo_type': pending.get('photo_type'),
         'photo_reused': not pending.get('photo_new'),
     })
-    await _write(db, _key(bid, 'card_pending', gid, uid), None)
+    pending_key = pending.get('_key') or _key(bid, 'card_pending', gid, uid)
+    await _write(db, pending_key, None)
     await db.commit()
+    await _archive_card(db, bid, gid, data, pending)
     return True
+
+
+async def _find_group_pending(db, bid, gid, exclude_key=None):
+    """Most recent pending collection in this group started by any user."""
+    prefix = _key(bid, 'card_pending', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    best = None
+    for row in rows:
+        if row.key == exclude_key:
+            continue
+        try:
+            value = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(value, dict):
+            continue
+        stamp = row.updated_at.timestamp() if getattr(row, 'updated_at', None) else 0
+        if best is None or stamp >= best[0]:
+            best = (stamp, row.key, value)
+    return (best[1], best[2]) if best else (None, None)
+
+
+def _looks_like_amount_attempt(text: str) -> bool:
+    return bool(re.search(r'(?:金额|备注)', text or '')) or _parse_amount(text) is not None
+
+
+# ---------- Card archive (卡资料) and saved-identity quick select ----------
+
+CARD_A_GROUP_ID = -5126602361  # A 群：发卡 / 排卡
+CARD_B_GROUP_ID = -4901575022  # B 群：只接收备注
+A_GROUP_ONLY_TEXT = '仅限 A 群操作'
+
+
+def _is_b_group(gid) -> bool:
+    """Card issuance is blocked in the B group. The A group (and other groups) may issue."""
+    return gid == CARD_B_GROUP_ID
+
+
+def _archive_key(bid, gid):
+    return _key(bid, 'card_archive', gid)
+
+
+def _identity_id(data) -> str:
+    card = _digits((data or {}).get('卡号'))
+    name = _norm_name((data or {}).get('姓名'))
+    return card or name
+
+
+async def _load_archive(db, bid, gid):
+    """Saved identities for this group, newest first. Includes cards generated before the archive existed."""
+    items = await _read(db, _archive_key(bid, gid))
+    items = [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+    known = {_identity_id(x) for x in items}
+    prefix = _key(bid, 'card', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    legacy = []
+    for row in rows:
+        try:
+            card = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(card, dict) or not isinstance(card.get('data'), dict):
+            continue
+        data = card['data']
+        ident = _identity_id(data)
+        if not ident or ident in known:
+            continue
+        known.add(ident)
+        stamp = row.updated_at.timestamp() if getattr(row, 'updated_at', None) else 0
+        legacy.append({
+            '姓名': data.get('姓名', ''), '银行': data.get('银行', ''), '卡号': data.get('卡号', ''),
+            '开户行': data.get('开户行', ''), '金额': data.get('金额', ''),
+            'photo_file_id': card.get('photo_file_id'), 'photo_type': card.get('photo_type'),
+            'ts': stamp,
+        })
+    legacy.sort(key=lambda x: x.get('ts') or 0, reverse=True)
+    return items + legacy
+
+
+async def _archive_card(db, bid, gid, data, pending):
+    try:
+        items = await _load_archive(db, bid, gid)
+        ident = _identity_id(data)
+        old = next((x for x in items if _identity_id(x) == ident), None) if ident else None
+        entry = {
+            '姓名': data.get('姓名', ''), '银行': data.get('银行', ''), '卡号': data.get('卡号', ''),
+            '开户行': data.get('开户行', ''), '金额': data.get('金额', ''),
+            'photo_file_id': pending.get('photo_file_id') or (old or {}).get('photo_file_id'),
+            'photo_type': pending.get('photo_type') or (old or {}).get('photo_type'),
+            'ts': time.time(),
+        }
+        items = [x for x in items if not ident or _identity_id(x) != ident]
+        items.insert(0, entry)
+        await _write(db, _archive_key(bid, gid), items[:200])
+        await db.commit()
+    except Exception:
+        pass
+
+
+def _identity_label(item) -> str:
+    name = item.get('姓名') or ''
+    tail = _digits(item.get('卡号'))[-4:]
+    if name and tail:
+        return f'{name}（{tail}）'
+    return name or (f'尾号{tail}' if tail else '未命名')
+
+
+def _archive_list_keyboard(items):
+    rows = [[InlineKeyboardButton(f'{i + 1}. {_identity_label(x)}', callback_data=f'yamcardview:{i}')]
+            for i, x in enumerate(items[:50])]
+    return InlineKeyboardMarkup(rows)
+
+
+def _identity_detail_text(item) -> str:
+    return '\n'.join([
+        '📇 卡资料',
+        '',
+        f"姓名：{item.get('姓名') or '—'}",
+        f"银行：{item.get('银行') or '—'}",
+        f"卡号：{item.get('卡号') or '—'}",
+        f"开户行：{item.get('开户行') or '—'}",
+        f"金额：{item.get('金额') or '—'}",
+        '身份证：' + ('有' if item.get('photo_file_id') else '无'),
+    ])
+
+
+async def show_card_archive(update, context):
+    """卡资料 / /卡资料 / 查看卡资料: list cards recorded in this group."""
+    if not _group(update):
+        return
+    msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
+    async with asynccontextmanager(get_db)() as db:
+        if not await is_operator(uid, gid, db):
+            return await msg.reply_text('只有授权操作人可以查看卡资料。')
+        items = await _load_archive(db, bid, gid)
+    if not items:
+        return await msg.reply_text('本群暂无卡资料。')
+    await msg.reply_text(f'📇 本群卡资料（共 {len(items)} 条，最新在前）\n点击查看详情。',
+                         reply_markup=_archive_list_keyboard(items))
+
+
+async def view_card_archive(update, context):
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    if not _group(update):
+        return await query.answer('仅限群内操作。', show_alert=True)
+    gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
+    try:
+        index = int(query.data.split(':')[1])
+    except (ValueError, IndexError):
+        return await query.answer('卡资料无效。', show_alert=True)
+    async with asynccontextmanager(get_db)() as db:
+        if not await is_operator(uid, gid, db):
+            return await query.answer('仅限授权操作人。', show_alert=True)
+        items = await _load_archive(db, bid, gid)
+    if index < 0 or index >= len(items):
+        return await query.answer('卡资料已更新，请重新发送「卡资料」。', show_alert=True)
+    try:
+        await query.edit_message_text(_identity_detail_text(items[index]),
+                                      reply_markup=_archive_list_keyboard(items))
+    except TelegramError:
+        pass
+    await query.answer()
+
+
+def _saved_identity_keyboard(items):
+    rows = [[InlineKeyboardButton(_identity_label(x), callback_data=f'yamcardsel:{i}')]
+            for i, x in enumerate(items[:30])]
+    rows.append([InlineKeyboardButton('录入新卡', callback_data='yamcardnew')])
+    return InlineKeyboardMarkup(rows)
+
+
+def _identity_summary_text(item) -> str:
+    card = item.get('卡号') or ''
+    return '\n'.join([
+        '请确认排卡信息：',
+        f"姓名：{item.get('姓名') or '—'}",
+        f"银行：{item.get('银行') or '—'}",
+        f"卡号：{card or '—'}",
+        f"上次金额：{item.get('金额') or '—'}",
+    ])
+
+
+def _confirm_keyboard(index):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton('确认排卡', callback_data=f'yamcardok:{index}'),
+        InlineKeyboardButton('修改金额', callback_data=f'yamcardedit:{index}'),
+    ]])
+
+
+async def _identity_pending(db, bid, pair, item, uid_amount=None):
+    data = {k: item.get(k, '') or '' for k in ('姓名', '银行', '卡号', '开户行')}
+    pending = {'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+               'data': data, 'has_photo': False, 'amount': uid_amount}
+    if item.get('photo_file_id'):
+        pending.update(has_photo=True, photo_new=False,
+                       photo_file_id=item.get('photo_file_id'), photo_type=item.get('photo_type') or 'photo')
+    else:
+        saved = await _lookup_id_photo(db, bid, data)
+        if saved:
+            pending.update(has_photo=True, photo_new=False,
+                           photo_file_id=saved.get('file_id'), photo_type=saved.get('type') or 'photo')
+    return pending
+
+
+async def _callback_guard(update, context, db, issuance=True):
+    """Common checks for card callbacks. Returns (gid, bid, uid) or None after answering."""
+    query = update.callback_query
+    if not _group(update):
+        await query.answer('仅限群内操作。', show_alert=True)
+        return None
+    gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
+    if issuance and _is_b_group(gid):
+        await query.answer(A_GROUP_ONLY_TEXT, show_alert=True)
+        return None
+    if not await is_operator(uid, gid, db):
+        await query.answer('仅限授权操作人。', show_alert=True)
+        return None
+    return gid, bid, uid
+
+
+def _cb_index(query):
+    try:
+        return int(query.data.split(':')[1])
+    except (ValueError, IndexError, AttributeError):
+        return None
+
+
+async def select_saved_identity(update, context):
+    """Name button: show brief summary with 确认排卡 / 修改金额."""
+    query = update.callback_query
+    if not query:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        index = _cb_index(query)
+        items = await _load_archive(db, bid, gid)
+        if index is None or index >= len(items):
+            return await query.answer('卡资料已更新，请重新发送「排卡」。', show_alert=True)
+        try:
+            await query.edit_message_text(_identity_summary_text(items[index]),
+                                          reply_markup=_confirm_keyboard(index))
+        except TelegramError:
+            pass
+        await query.answer()
+
+
+async def new_card_entry(update, context):
+    """录入新卡: start the original fresh collection flow."""
+    query = update.callback_query
+    if not query:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await query.answer('双群同步未开启，无法排卡。', show_alert=True)
+        await _write(db, _key(bid, 'card_pending', gid, uid), {
+            'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+            'data': {}, 'has_photo': False, 'amount': None})
+        await db.commit()
+    try:
+        await query.edit_message_text(
+            '请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。'
+            '三项齐全后才会生成卡片。30 分钟内有效。')
+    except TelegramError:
+        pass
+    await query.answer()
+
+
+async def confirm_saved_identity(update, context):
+    """确认排卡: generate the card from saved info, photo and last amount."""
+    query = update.callback_query
+    if not query or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await query.answer('双群同步未开启，无法排卡。', show_alert=True)
+        index = _cb_index(query)
+        items = await _load_archive(db, bid, gid)
+        if index is None or index >= len(items):
+            return await query.answer('卡资料已更新，请重新发送「排卡」。', show_alert=True)
+        item = items[index]
+        pending = await _identity_pending(db, bid, pair, item, item.get('金额') or None)
+        photo_ok = await _resolve_photo(db, bid, pending)
+        missing = _missing(pending, photo_ok)
+        if not missing:
+            await query.answer()
+            await _finish_card(db, query.message, bid, gid, uid, pair, pending, query.message.message_id, context)
+            return
+        await _write(db, _key(bid, 'card_pending', gid, uid), pending)
+        await db.commit()
+        try:
+            await query.edit_message_text(_missing_text(missing))
+        except TelegramError:
+            pass
+        await query.answer()
+
+
+async def edit_saved_amount(update, context):
+    """修改金额: load saved info + ID photo into pending with amount cleared, ask for new amount."""
+    query = update.callback_query
+    if not query:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await query.answer('双群同步未开启，无法排卡。', show_alert=True)
+        index = _cb_index(query)
+        items = await _load_archive(db, bid, gid)
+        if index is None or index >= len(items):
+            return await query.answer('卡资料已更新，请重新发送「排卡」。', show_alert=True)
+        pending = await _identity_pending(db, bid, pair, items[index], None)
+        await _write(db, _key(bid, 'card_pending', gid, uid), pending)
+        await db.commit()
+        last = items[index].get('金额')
+        hint = f'（上次金额：{last}）' if last else ''
+    try:
+        await query.edit_message_text(f'请发送新的金额{hint}，收到后立即生成卡片。30 分钟内有效。')
+    except TelegramError:
+        pass
+    await query.answer()
 
 
 async def start_collect_card(update, context):
@@ -612,12 +956,25 @@ async def start_collect_card(update, context):
         return
     msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
+        if _is_b_group(gid):
+            return await msg.reply_text(A_GROUP_ONLY_TEXT)
         if not await is_operator(uid, gid, db):
             return await msg.reply_text('只有授权操作人可以排卡。')
         pair = await _active_pair(db, bid, gid)
         if not pair:
             return await msg.reply_text('双群同步未开启，无法排卡。')
-        pending = {'pair': pair['id'], 'expires': time.time() + 300,
+        if not msg.reply_to_message:
+            saved = await _load_archive(db, bid, gid)
+            if saved:
+                await _write(db, _key(bid, 'card_pending', gid, uid), {
+                    'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+                    'data': {}, 'has_photo': False, 'amount': None})
+                await db.commit()
+                return await msg.reply_text(
+                    '请选择已保存的卡资料，或点击「录入新卡」；也可以直接发送新的卡信息 / 身份证照片 / 金额。'
+                    '30 分钟内有效。',
+                    reply_markup=_saved_identity_keyboard(saved))
+        pending = {'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                    'data': {}, 'has_photo': False, 'amount': None}
         source_id = msg.message_id
         if msg.reply_to_message:
@@ -626,7 +983,7 @@ async def start_collect_card(update, context):
         photo_ok = await _resolve_photo(db, bid, pending)
         missing = _missing(pending, photo_ok)
         if not missing:
-            if await _finish_card(db, msg, bid, gid, uid, pair, pending, source_id):
+            if await _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context):
                 return
             return
         await _write(db, _key(bid, 'card_pending', gid, uid), pending)
@@ -636,20 +993,38 @@ async def start_collect_card(update, context):
         else:
             await msg.reply_text(
                 '请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。'
-                '三项齐全后才会生成卡片。5 分钟内有效。')
+                '三项齐全后才会生成卡片。30 分钟内有效。')
 
 
 async def collect_card_info(update, context):
-    """While collection is pending, gather card info, ID photo and amount from later messages."""
+    """While collection is pending, gather card info, ID photo and amount from later messages.
+
+    The pending collection belongs to the group: any member may continue one started by
+    another operator. Each accepted partial submission refreshes the 30-minute TTL, and a
+    collection that expired less than 24h ago is resumed instead of silently ignored.
+    """
     if not _group(update):
         return
     msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
     text = msg.text or msg.caption or ''
     if text.strip() in ('排卡', '撤卡', '同步', '删卡'):
         return
+    if _is_b_group(gid):
+        return
     async with asynccontextmanager(get_db)() as db:
-        pending = await _read(db, _key(bid, 'card_pending', gid, uid))
-        if not pending or pending.get('expires', 0) < time.time():
+        own_key = _key(bid, 'card_pending', gid, uid)
+        pending_key, pending = own_key, await _read(db, own_key)
+        if not isinstance(pending, dict):
+            pending_key, pending = await _find_group_pending(db, bid, gid, exclude_key=own_key)
+        if not isinstance(pending, dict):
+            if _looks_like_amount_attempt(text) and re.search(r'(?:金额|备注)', text):
+                await msg.reply_text('当前没有进行中的排卡收录，请先发送「排卡」开始收录。')
+            return
+        now = time.time()
+        expires = pending.get('expires', 0)
+        if expires + CARD_PENDING_GRACE < now:
+            if _looks_like_amount_attempt(text) and re.search(r'(?:金额|备注)', text):
+                await msg.reply_text('排卡收录已超时，请重新发送「排卡」后再发送资料。')
             return
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pending.get('pair'):
@@ -657,14 +1032,20 @@ async def collect_card_info(update, context):
         pending.setdefault('data', {})
         if not _absorb(pending, msg):
             return  # unrelated message: leave it to the normal handlers
+        pending['expires'] = now + CARD_PENDING_TTL
+        pending['_key'] = pending_key
         photo_ok = await _resolve_photo(db, bid, pending)
         missing = _missing(pending, photo_ok)
         if not missing:
-            await _finish_card(db, msg, bid, gid, uid, pair, pending, msg.message_id)
+            pending.pop('_key', None)
+            pending['_key'] = pending_key
+            await _finish_card(db, msg, bid, gid, uid, pair, pending, msg.message_id, context)
             return
-        await _write(db, _key(bid, 'card_pending', gid, uid), pending)
+        pending.pop('_key', None)
+        await _write(db, pending_key, pending)
         await db.commit()
-        await msg.reply_text(_missing_text(missing))
+        prefix = '（已恢复之前超时的收录）' if expires < now else ''
+        await msg.reply_text(prefix + _missing_text(missing))
 
 
 async def arrange_card(update, context):

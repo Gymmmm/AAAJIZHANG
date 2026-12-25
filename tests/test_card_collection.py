@@ -391,3 +391,244 @@ class CardFilterTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PendingContinuationTests(CardCollectionTests):
+    async def _expire(self, uid=100, ago=600):
+        import json, time
+        key = f'group_sync:900:card_pending:-1:{uid}'
+        async with self.sessions() as db:
+            row = await db.scalar(select(SystemConfig).where(SystemConfig.key == key))
+            v = json.loads(row.value)
+            v['expires'] = time.time() - ago
+            row.value = json.dumps(v, ensure_ascii=False)
+            await db.commit()
+
+    async def _partial(self):
+        # card info + photo, missing amount (the production state found in the DB)
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, CARD)
+        await self.call(group_sync.collect_card_info, None, photo=self.photo('PHP'))
+        self.assertIn('还缺少：金额', self.last())
+        self.notices.clear()
+
+    async def test_amount_after_expiry_resumes_and_creates_card(self):
+        for amount_text, shown in (('金额 10万内', '10万内'), ('10', '10万内')):
+            async with self.sessions() as db:
+                from sqlalchemy import delete
+                await db.execute(delete(SystemConfig))
+                await db.commit()
+            await self.pair()
+            await self._partial()
+            await self._expire(ago=600)
+            self.notices.clear()
+            await self.call(group_sync.collect_card_info, amount_text)
+            cards = self.card_notices()
+            self.assertEqual(len(cards), 1, amount_text)
+            self.assertIn('金额：' + shown, cards[0][0])
+
+    async def test_amount_from_other_member_continues_group_collection(self):
+        await self._partial()
+        await self.call(group_sync.collect_card_info, '金额 10万内', uid=555)
+        cards = self.card_notices()
+        self.assertEqual(len(cards), 1)
+        self.assertIn('金额：10万内', cards[0][0])
+        self.assertIsNone(await self.pending(100))
+
+    async def test_partial_submission_refreshes_ttl(self):
+        import time
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self._expire(ago=-60)  # expires in 60s
+        await self.call(group_sync.collect_card_info, CARD)
+        p = await self.pending()
+        self.assertGreater(p['expires'], time.time() + 1500)
+
+    async def test_labeled_amount_without_collection_gets_hint(self):
+        await self.call(group_sync.collect_card_info, '金额 10万内')
+        self.assertIn('请先发送「排卡」', self.last())
+        self.notices.clear()
+        await self.call(group_sync.collect_card_info, '10')
+        self.assertEqual(self.notices, [])
+
+    async def test_very_old_expired_collection_not_resumed(self):
+        await self._partial()
+        await self._expire(ago=25 * 3600)
+        await self.call(group_sync.collect_card_info, '金额 10万内')
+        self.assertEqual(self.card_notices(), [])
+        self.assertIn('已超时', self.last())
+
+
+for _n in dir(CardCollectionTests):
+    if _n.startswith('test_'):
+        setattr(PendingContinuationTests, _n, None)
+
+
+class ArchiveAndQuickSelectTests(CardCollectionTests):
+    def cb(self, data, gid=-1, uid=100, message_id=700):
+        message = NS(message_id=message_id, text='menu', reply_markup=None,
+                     reply_text=AsyncMock(side_effect=self.reply), from_user=NS(id=900))
+        query = NS(data=data, message=message, answer=AsyncMock(), edit_message_text=AsyncMock())
+        upd = NS(callback_query=query, effective_chat=NS(id=gid, type='supergroup', title='t'),
+                 effective_user=NS(id=uid, is_bot=False), effective_message=message)
+        return upd, query
+
+    async def call_in(self, handler, gid, text=None, uid=100, **kw):
+        m = self.msg(text=text, uid=uid, **kw)
+        await handler(self.update(m, gid=gid, uid=uid), self.ctx)
+        return m
+
+    async def make_card(self, card=CARD, amount='金额 10万内', photo='PH1', document=False):
+        await self.call(group_sync.start_collect_card, '排卡')
+        kw = {'document': NS(file_id=photo)} if document else {'photo': self.photo(photo)}
+        await self.call(group_sync.collect_card_info, None, caption=card + '\n' + amount, **kw)
+        self.notices.clear()
+
+    async def archive(self):
+        async with self.sessions() as db:
+            return await group_sync._load_archive(db, 900, -1)
+
+    # (b) 卡资料
+    async def test_archive_saved_and_listed_and_detail(self):
+        await self.make_card()
+        items = await self.archive()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['金额'], '10万内')
+        self.assertEqual(items[0]['photo_file_id'], 'PH1')
+        for cmd in ('卡资料', '/卡资料', '查看卡资料'):
+            self.notices.clear()
+            m = await self.call(group_sync.show_card_archive, cmd)
+            text, kb = self.notices[-1]
+            self.assertIn('本群卡资料', text)
+            self.assertIn('张三', kb.inline_keyboard[0][0].text)
+            self.assertEqual(kb.inline_keyboard[0][0].callback_data, 'yamcardview:0')
+        upd, q = self.cb('yamcardview:0')
+        await group_sync.view_card_archive(upd, self.ctx)
+        detail = q.edit_message_text.call_args.args[0]
+        for f in ('姓名：张三', '银行：工商银行', '卡号：6222021234567890123', '开户行：北京分行',
+                  '金额：10万内', '身份证：有'):
+            self.assertIn(f, detail)
+
+    async def test_archive_includes_legacy_card_without_photo(self):
+        async with self.sessions() as db:
+            await group_sync._write(db, 'group_sync:900:card:-1:650', {
+                'id': 'x', 'peer': -2, 'notice': 651, 'arranged': False,
+                'data': {'姓名': '杨麒麟', '银行': '工商银行', '卡号': '6217211804027637184', '开户行': '支行'}})
+            await db.commit()
+        items = await self.archive()
+        self.assertEqual(items[0]['姓名'], '杨麒麟')
+        self.assertIn('身份证：无', group_sync._identity_detail_text(items[0]))
+
+    async def test_archive_dedup_updates_latest_amount(self):
+        await self.make_card(amount='金额 10万内')
+        await self.make_card(amount='金额 20万')
+        items = await self.archive()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['金额'], '20万')
+
+    # (c) 排卡 saved identity flow
+    async def test_paika_lists_saved_names_and_new_card_button(self):
+        await self.make_card()
+        await self.call(group_sync.start_collect_card, '排卡')
+        text, kb = self.notices[-1]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any('张三' in l for l in labels))
+        self.assertIn('录入新卡', labels)
+        self.assertTrue(await self.pending())  # typing new info still works
+
+    async def test_paika_without_saved_identities_original_flow(self):
+        await self.call(group_sync.start_collect_card, '排卡')
+        text, kb = self.notices[-1]
+        self.assertIsNone(kb)
+        self.assertIn('请发送发卡信息', text)
+
+    async def test_name_then_confirm_generates_card_with_last_amount(self):
+        await self.make_card(amount='金额 10万内', photo='PHS')
+        upd, q = self.cb('yamcardsel:0')
+        await group_sync.select_saved_identity(upd, self.ctx)
+        summary = q.edit_message_text.call_args.args[0]
+        for f in ('姓名：张三', '银行：工商银行', '卡号：6222021234567890123', '上次金额：10万内'):
+            self.assertIn(f, summary)
+        btns = [b.text for b in q.edit_message_text.call_args.kwargs['reply_markup'].inline_keyboard[0]]
+        self.assertEqual(btns, ['确认排卡', '修改金额'])
+        upd, q = self.cb('yamcardok:0')
+        await group_sync.confirm_saved_identity(upd, self.ctx)
+        cards = self.card_notices()
+        self.assertEqual(len(cards), 1)
+        self.assertIn('金额：10万内', cards[0][0])
+        self.assertIn('卡号：6222021234567890123', cards[0][0])
+        self.assertEqual([b.text for b in cards[0][1].inline_keyboard[0]], ['排卡', '取消排卡'])
+        stored = list((await self.cards()).values())
+        self.assertTrue(any(c.get('photo_file_id') == 'PHS' for c in stored))
+
+    async def test_name_then_edit_amount_then_new_amount_generates_card(self):
+        await self.make_card(amount='金额 10万内')
+        upd, q = self.cb('yamcardedit:0')
+        await group_sync.edit_saved_amount(upd, self.ctx)
+        self.assertIn('请发送新的金额', q.edit_message_text.call_args.args[0])
+        p = await self.pending()
+        self.assertEqual(p['data']['卡号'], '6222021234567890123')
+        self.assertTrue(p['has_photo'])
+        self.assertIsNone(p['amount'])
+        await self.call(group_sync.collect_card_info, '2-3')
+        cards = self.card_notices()
+        self.assertEqual(len(cards), 1)
+        self.assertIn('金额：2-3万', cards[0][0])
+        items = await self.archive()
+        self.assertEqual(items[0]['金额'], '2-3万')
+
+    async def test_new_card_button_starts_fresh_collection(self):
+        await self.make_card()
+        upd, q = self.cb('yamcardnew')
+        await group_sync.new_card_entry(upd, self.ctx)
+        self.assertIn('请发送发卡信息', q.edit_message_text.call_args.args[0])
+        p = await self.pending()
+        self.assertEqual(p['data'], {})
+        await self.call(group_sync.collect_card_info, None, caption=CARD2 + '\n金额：5000', photo=self.photo('P2'))
+        cards = self.card_notices()
+        self.assertEqual(len(cards), 1)
+        self.assertIn('姓名：李四', cards[0][0])
+
+    async def test_typing_new_card_after_paika_list_still_works(self):
+        await self.make_card()
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, None, caption=CARD2 + '\n金额：3000', photo=self.photo('P3'))
+        self.assertEqual(len(self.card_notices()), 1)
+
+    # A/B restriction
+    async def test_b_group_paika_blocked_and_a_group_allowed(self):
+        m = await self.call_in(group_sync.start_collect_card, -4901575022, '排卡')
+        self.assertEqual(m.reply_text.call_args.args[0], '仅限 A 群操作')
+        async with self.sessions() as db:
+            self.assertIsNone(await group_sync._read(db, 'group_sync:900:card_pending:-4901575022:100'))
+        # pair A group with B so A can issue
+        u = await self.call_in(group_sync.manage_sync, -5126602361, '绑定群组')
+        code = re.search(r'[0-9A-F]{12}', u.reply_text.call_args.args[0]).group()
+        await self.call_in(group_sync.manage_sync, -4901575022, '绑定群组 ' + code)
+        m = await self.call_in(group_sync.start_collect_card, -5126602361, '排卡')
+        self.assertIn('请发送发卡信息', m.reply_text.call_args.args[0])
+        async with self.sessions() as db:
+            self.assertIsNotNone(await group_sync._read(db, 'group_sync:900:card_pending:-5126602361:100'))
+
+    async def test_b_group_callbacks_blocked(self):
+        for data, handler in (('yamcardsel:0', group_sync.select_saved_identity),
+                              ('yamcardok:0', group_sync.confirm_saved_identity),
+                              ('yamcardedit:0', group_sync.edit_saved_amount),
+                              ('yamcardnew', group_sync.new_card_entry)):
+            upd, q = self.cb(data, gid=-4901575022)
+            await handler(upd, self.ctx)
+            self.assertEqual(q.answer.call_args.args[0], '仅限 A 群操作', data)
+        self.assertEqual(self.card_notices(), [])
+
+    async def test_no_admin_dm_on_card_generation(self):
+        self.bot.get_chat_administrators = AsyncMock(return_value=[])
+        self.bot.send_photo = AsyncMock()
+        await self.make_card()
+        self.bot.get_chat_administrators.assert_not_called()
+        self.bot.send_photo.assert_not_called()
+        dm = [c for c in self.bot.send_message.call_args_list if (c.kwargs.get('chat_id') or 0) > 0]
+        self.assertEqual(dm, [])
+
+
+for _n in dir(CardCollectionTests):
+    if _n.startswith('test_'):
+        setattr(ArchiveAndQuickSelectTests, _n, None)
