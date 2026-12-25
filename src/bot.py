@@ -15,7 +15,7 @@ from telegram.ext import (
 from config import config
 from .models import init_db, close_db
 from .services.schedule_service import ScheduleService
-from .handlers import basic, operator, billing, settings, query, reports, team, deposit_style, group_sync
+from .handlers import basic, operator, billing, settings, query, reports, team, deposit_style, group_sync, help_menu
 from .services.identity import remember_update
 
 # 配置日志
@@ -77,6 +77,8 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^(删除全部账单|清除全部账单|清除今日账单)$'), billing.delete_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^关闭日切$'), settings.set_day_cut_time))
         application.add_handler(MessageHandler(filters.TEXT & filters.REPLY, deposit_style.receive_template), group=-2)
+        application.add_handler(CallbackQueryHandler(help_menu.choose_help, pattern=r'^yamhelp:'))
+        application.add_handler(CallbackQueryHandler(help_menu.bill_action, pattern=r'^yamledger:(report|help)$'))
         application.add_handler(CallbackQueryHandler(deposit_style.choose_style, pattern=r'^depstyle:'))
         application.add_handler(MessageHandler(filters.Regex(r'^(入款样式|入款账单样式|入款账单样式配置)$'), deposit_style.show_style))
         # Independent cross-group coordination (does not require billing enabled).
@@ -85,8 +87,8 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
         # 基础命令
         application.add_handler(CommandHandler("start", basic.start_billing))
-        application.add_handler(CommandHandler("help", basic.show_help))
-        application.add_handler(MessageHandler(filters.Regex(r'^帮助$'), basic.show_help))
+        application.add_handler(CommandHandler(["help", "commands"], basic.show_help))
+        application.add_handler(MessageHandler(filters.Regex(r'^(帮助|使用说明)$'), basic.show_help))
         application.add_handler(MessageHandler(filters.Regex(r'^(开始|开启记账|开始记账)$'), basic.start_billing))
         application.add_handler(MessageHandler(filters.Regex(r'^(停止|停止记账|关闭记账)$'), basic.stop_billing))
         application.add_handler(MessageHandler(filters.Regex(r'^上课$'), basic.unmute_group))
@@ -106,13 +108,15 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r"^\+0$"), billing.show_bills))
         application.add_handler(MessageHandler(filters.Regex(r"^/我(?:@\w+)?$"), billing.show_my_bills))
 
+        # Specific commands must precede named accounting patterns.
+        application.add_handler(MessageHandler(filters.Regex(r'(?i)^P[+-]\d+'), billing.handle_storage))
+        application.add_handler(MessageHandler(filters.Regex(r'^余额[+-]\d+'), billing.handle_balance))
+        application.add_handler(MessageHandler(filters.Regex(r'^计算.+'), query.calculate_expression))
         # 账单操作
         application.add_handler(MessageHandler(filters.Regex(r'^\+\d+'), billing.handle_deposit))
-        application.add_handler(MessageHandler(filters.Regex(r'^.+?\+\d+'), billing.handle_deposit))
+        application.add_handler(MessageHandler(filters.Regex(r'^[^+*/\s]+?\+\d+'), billing.handle_deposit))
         application.add_handler(MessageHandler(filters.Regex(r'^下发\d+'), billing.handle_withdraw))
-        application.add_handler(MessageHandler(filters.Regex(r'^.+?下发\d+'), billing.handle_withdraw))
-        application.add_handler(MessageHandler(filters.Regex(r'^P[+-]\d+'), billing.handle_storage))
-        application.add_handler(MessageHandler(filters.Regex(r'^余额[+-]\d+'), billing.handle_balance))
+        application.add_handler(MessageHandler(filters.Regex(r'^[^+*/\s]+?下发\d+'), billing.handle_withdraw))
 
         # 账单查询
         application.add_handler(MessageHandler(filters.Regex(r'^(账单|显示账单|\+0)$'), billing.show_bills))
@@ -128,9 +132,9 @@ class AccountingBot:
 
         # 参数设置
         application.add_handler(MessageHandler(filters.Regex(r'^设置汇率'), settings.set_exchange_rate))
-        application.add_handler(MessageHandler(filters.Regex(r'^设置.+?汇率\d+'), settings.set_exchange_rate))
+        application.add_handler(MessageHandler(filters.Regex(r'^设置.+?汇率\s*\d+'), settings.set_exchange_rate))
         application.add_handler(MessageHandler(filters.Regex(r'^设置费率'), settings.set_fee_rate))
-        application.add_handler(MessageHandler(filters.Regex(r'^设置.+?费率\d+'), settings.set_fee_rate))
+        application.add_handler(MessageHandler(filters.Regex(r'^设置.+?费率\s*-?\d+'), settings.set_fee_rate))
         application.add_handler(MessageHandler(filters.Regex(r'^(查看费汇配置|费汇配置)$'), settings.show_user_configs))
         application.add_handler(MessageHandler(filters.Regex(r'^删除.*?配置$'), settings.delete_user_config))
         application.add_handler(MessageHandler(filters.Regex(r'^(设置实时汇率|开启实时汇率|关闭实时汇率)$'), settings.set_real_time_rate))
@@ -151,7 +155,6 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'(?i)^\s*/?h0\s*$'), query.query_huobi_price))
         application.add_handler(MessageHandler(filters.Regex(r'(?i)^\s*/?z0\s*$'), query.query_okex_price))
         application.add_handler(MessageHandler(filters.Regex(r'^法币汇率'), query.query_fiat_rate))
-        application.add_handler(MessageHandler(filters.Regex(r'^计算.+'), query.calculate_expression))
 
         # 团队功能
         application.add_handler(MessageHandler(filters.Regex(r'^创建团队'), team.create_team))

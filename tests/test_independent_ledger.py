@@ -108,6 +108,7 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
         self.assertIn('没有操作权限',await self.send(billing.handle_deposit,'+999'))
 
     async def test_private(self):
+        self.u.effective_chat.type = 'private'
         with self.assertRaises(ApplicationHandlerStop):
             await self.send(basic.private_menu,'/start')
         self.assertIn('添加到群组',self.msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].text)

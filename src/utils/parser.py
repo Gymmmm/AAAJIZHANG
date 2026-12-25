@@ -91,7 +91,7 @@ class CommandParser:
     @staticmethod
     def parse_rate_setting(text):
         from decimal import Decimal
-        match = re.fullmatch(r'设置(.*?)(汇率|费率)(-?\d+(?:\.\d+)?)(%)?', text.strip())
+        match = re.fullmatch(r'设置(.*?)(汇率|费率)\s*(-?\d+(?:\.\d+)?)(%)?', text.strip())
         if not match:
             return None
         name, kind, value, percent = match.groups()
@@ -101,7 +101,7 @@ class CommandParser:
         if kind == '费率' and not Decimal('-100') <= value <= Decimal('100'):
             raise ValueError('费率须在 -100% 到 100% 之间。')
         return dict(type='exchange_rate' if kind == '汇率' else 'fee_rate',
-                    username=name.removesuffix('的') or None, value=value)
+                    username=name.strip().removesuffix('的') or None, value=value)
 
     @staticmethod
     def parse_display_count(text: str) -> Optional[Dict[str, Any]]:

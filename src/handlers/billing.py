@@ -13,6 +13,7 @@ from ..utils.formatter import Formatter
 from ..utils.calculator import Calculator
 from .operator import is_operator
 from .deposit_style import load_style
+from .help_menu import bill_keyboard
 
 async def target_user(update, db, name=None):
     if name:
@@ -82,7 +83,7 @@ async def _record(update, context, kind, correction=False):
                 return
             if kind in ('deposit', 'withdraw'):
                 body = await current_bill(db, group, context.bot.id)
-                sent = await reply_chunks(msg, body)
+                sent = await reply_chunks(msg, body, reply_markup=bill_keyboard())
             else:
                 sent = await msg.reply_text('✅ 寄存成功\n\n' + Formatter.format_transaction(
                     trans, group.display_mode, group.currency_mode))
@@ -185,7 +186,7 @@ async def _show(update, context, history=False, personal=False):
             if len(shown) < len(rows):
                 body += '\n\n更多明细请发送「导出账单」或「网页账单」。'
 
-        await reply_chunks(update.message, body)
+        await reply_chunks(update.message, body, reply_markup=bill_keyboard() if not personal and not history else None)
 
 async def current_bill(db, group, bot_id, rows=None):
     if rows is None:
@@ -195,7 +196,7 @@ async def current_bill(db, group, bot_id, rows=None):
     limit = -1 if group.deposit_display_count == 0 else group.deposit_display_count
     return Formatter.format_classic_bill(rows, Calculator.calculate_summary(rows), group, display_limit=limit)
 
-async def reply_chunks(message, body):
+async def reply_chunks(message, body, reply_markup=None):
     first = None
     while body:
         end = min(3800, len(body))
@@ -203,7 +204,10 @@ async def reply_chunks(message, body):
             split = body.rfind('\n', 0, end)
             if split > 0:
                 end = split
-        sent = await message.reply_text(body[:end])
+        if reply_markup is not None and end == len(body):
+            sent = await message.reply_text(body[:end], reply_markup=reply_markup)
+        else:
+            sent = await message.reply_text(body[:end])
         if first is None:
             first = sent
         body = body[end:].lstrip('\n')
