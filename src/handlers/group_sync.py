@@ -555,17 +555,20 @@ async def _edit_card_by_id(bot, chat_id, message_id, text, media=None):
     return None
 
 
-def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False):
+def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=None):
     if not arranged:
-        row = [
-            InlineKeyboardButton('✅ 排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'),
-            InlineKeyboardButton('取消排卡', callback_data='yamcardcancel'),
-        ]
-    else:
-        row = [
-            InlineKeyboardButton('✅ 已排', callback_data='yamcardnoop'),
-            InlineKeyboardButton('🛑 撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
-        ]
+        label = f'💰 金额：{amount}' if amount else '💰 修改金额'
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton(label, callback_data=f'yamcardamt:{pair_id}:{msg_id}')],
+            [
+                InlineKeyboardButton('✅ 排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'),
+                InlineKeyboardButton('仅录入', callback_data=f'yamcardonly:{pair_id}:{msg_id}'),
+            ],
+        ])
+    row = [
+        InlineKeyboardButton('✅ 已排', callback_data='yamcardnoop'),
+        InlineKeyboardButton('🛑 撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
+    ]
     return InlineKeyboardMarkup([row])
 
 
@@ -620,10 +623,22 @@ async def _resolve_photo(db, bid, pending) -> bool:
     return bool(pending.get('has_photo'))
 
 
+def _fill_bank(data: dict) -> dict:
+    data = data if isinstance(data, dict) else {}
+    if not (data.get('银行') or '').strip():
+        bank = _bank_from_branch(data.get('开户行'))
+        if bank:
+            data['银行'] = bank
+    return data
+
+
 def _missing(pending: dict, photo_ok: bool):
     missing = []
-    if not _has_card_info(pending.get('data') or {}):
-        missing.append('卡信息')
+    data = _fill_bank(pending.get('data') or {})
+    pending['data'] = data
+    for field in ('姓名', '银行', '卡号', '开户行'):
+        if not (data.get(field) or '').strip():
+            missing.append(field)
     if not photo_ok:
         missing.append('身份证照片')
     if not pending.get('amount'):
@@ -645,7 +660,8 @@ async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context
         await _save_id_photo(db, bid, data, pending.get('photo_file_id'), pending.get('photo_type'))
     file_id = pending.get('photo_file_id')
     media_type = pending.get('photo_type') or 'photo'
-    keyboard = _card_keyboard(pair['id'], source_id)
+    _fill_bank(data)
+    keyboard = _card_keyboard(pair['id'], source_id, amount=data.get('金额'))
     notice = None
     notice_media = None
     if file_id:
@@ -1107,6 +1123,11 @@ async def collect_card_info(update, context):
     if _is_b_group(gid):
         return
     async with asynccontextmanager(get_db)() as db:
+        edit_key = _amt_edit_key(bid, gid, uid)
+        edit = await _read(db, edit_key)
+        if isinstance(edit, dict) and edit.get('expires', 0) >= time.time():
+            if await _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
+                return
         own_key = _key(bid, 'card_pending', gid, uid)
         pending_key, pending = own_key, await _read(db, own_key)
         if not isinstance(pending, dict):
@@ -1169,6 +1190,8 @@ async def arrange_card(update, context):
             return await query.answer('已排。')
         if card.get('cancelled'):
             return await query.answer('已取消排卡。', show_alert=True)
+        if card.get('record_only'):
+            return await query.answer('已录入，不能排卡。', show_alert=True)
         note_text = _card_text(card['data'], arranged=True)
         note_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
             '📝 备注', callback_data=f'yamcardnote:{pair_id}:{original_id}')]])
@@ -1200,6 +1223,7 @@ async def arrange_card(update, context):
                      {'id': pair['id'], 'peer': gid, 'message': original_id})
         card['arranged'] = True
         card['note'] = note.message_id
+        await _clear_amount_edits(db, bid, gid, original_id)
         card['note_media'] = note_media
         await _write(db, _key(bid, 'card', gid, original_id), card)
         await db.commit()
@@ -1285,3 +1309,172 @@ async def show_card_note(update, context):
     if data.get('姓名'):
         summary = f"{data['姓名']}｜" + summary
     await query.answer(summary[:200], show_alert=True)
+
+
+
+def _amt_edit_key(bid, gid, uid):
+    return _key(bid, 'card_amt_edit', gid, uid)
+
+
+async def _clear_amount_edits(db, bid, gid, original_id):
+    prefix = _key(bid, 'card_amt_edit', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    for row in rows:
+        try:
+            value = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if isinstance(value, dict) and value.get('original') == original_id:
+            row.value = json.dumps(None)
+    await db.flush()
+
+
+async def _update_archive_amount(db, bid, gid, data):
+    try:
+        items = await _load_archive(db, bid, gid)
+        ident = _identity_id(data)
+        changed = False
+        for item in items:
+            if ident and _identity_id(item) == ident:
+                item['金额'] = data.get('金额', '')
+                changed = True
+        if changed:
+            await _write(db, _archive_key(bid, gid), items[:200])
+    except Exception:
+        pass
+
+
+async def _edit_notice_full(bot, chat_id, message_id, text, markup, media=None):
+    """Edit caption/text and keyboard of a card notice, media or text."""
+    if media:
+        try:
+            return await bot.edit_message_caption(chat_id=chat_id, message_id=message_id,
+                                                  caption=text, reply_markup=markup)
+        except TelegramError as exc:
+            if 'not modified' in str(exc).lower():
+                return None
+    try:
+        return await bot.edit_message_text(chat_id=chat_id, message_id=message_id,
+                                           text=text, reply_markup=markup)
+    except TelegramError:
+        if not media:
+            try:
+                return await bot.edit_message_caption(chat_id=chat_id, message_id=message_id,
+                                                      caption=text, reply_markup=markup)
+            except TelegramError:
+                pass
+    return None
+
+
+async def _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
+    """Apply a new amount to an existing unarranged card."""
+    text = (getattr(msg, 'text', None) or getattr(msg, 'caption', None) or '')
+    amount = _parse_amount(text)
+    if not amount:
+        return False
+    card_key = _key(bid, 'card', gid, edit['original'])
+    card = await _read(db, card_key)
+    if not isinstance(card, dict) or card.get('arranged') or card.get('record_only') or card.get('cancelled'):
+        await _write(db, edit_key, None)
+        await db.commit()
+        await msg.reply_text('该卡片已排、已录入或不存在，金额未修改。')
+        return True
+    data = dict(card.get('data') or {})
+    data['金额'] = amount
+    card['data'] = data
+    await _write(db, card_key, card)
+    await _update_archive_amount(db, bid, gid, data)
+    await _write(db, edit_key, None)
+    await db.commit()
+    await _edit_notice_full(
+        context.bot, gid, card['notice'], _card_text(data),
+        _card_keyboard(card['id'], edit['original'], arranged=False, amount=amount),
+        media=card.get('notice_media'))
+    await msg.reply_text(f'已更新金额为：{amount}')
+    return True
+
+
+async def edit_card_amount(update, context):
+    """💰 金额 button: start editing the amount of an unarranged card."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        try:
+            _, pair_id, original_id = query.data.split(':')
+            original_id = int(original_id)
+        except (ValueError, AttributeError):
+            return await query.answer('卡片无效。', show_alert=True)
+        pair = await _active_pair(db, bid, gid)
+        if not pair or pair['id'] != pair_id:
+            return await query.answer('双群同步未开启。', show_alert=True)
+        card = await _read(db, _key(bid, 'card', gid, original_id))
+        if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
+            return await query.answer('卡片关联失效。', show_alert=True)
+        if card.get('arranged'):
+            return await query.answer('已排，不能修改金额。', show_alert=True)
+        if card.get('record_only'):
+            return await query.answer('已录入，不能修改金额。', show_alert=True)
+        if card.get('cancelled'):
+            return await query.answer('已取消排卡。', show_alert=True)
+        await _write(db, _amt_edit_key(bid, gid, uid), {
+            'pair': pair_id, 'original': original_id, 'notice': card['notice'],
+            'expires': time.time() + CARD_PENDING_TTL})
+        await db.commit()
+        current = (card.get('data') or {}).get('金额') or '—'
+    try:
+        await context.bot.send_message(
+            chat_id=gid, text=f'请发送新的金额（当前：{current}），收到后将直接更新卡片。30 分钟内有效。',
+            reply_to_message_id=card['notice'], allow_sending_without_reply=True)
+    except Exception:
+        pass
+    await query.answer()
+
+
+async def record_card_only(update, context):
+    """仅录入: archive the card without arranging or syncing to B group."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        try:
+            _, pair_id, original_id = query.data.split(':')
+            original_id = int(original_id)
+        except (ValueError, AttributeError):
+            return await query.answer('卡片无效。', show_alert=True)
+        pair = await _active_pair(db, bid, gid)
+        if not pair or pair['id'] != pair_id:
+            return await query.answer('双群同步未开启。', show_alert=True)
+        key = _key(bid, 'card', gid, original_id)
+        card = await _read(db, key)
+        if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
+            return await query.answer('卡片关联失效。', show_alert=True)
+        if card.get('arranged'):
+            return await query.answer('已排。', show_alert=True)
+        data = dict(card.get('data') or {})
+        if not data.get('银行'):
+            data['银行'] = _bank_from_branch(data.get('开户行'))
+            card['data'] = data
+        if not card.get('record_only'):
+            card['record_only'] = True
+            await _write(db, key, card)
+            if card.get('photo_file_id'):
+                await _save_id_photo(db, bid, data, card.get('photo_file_id'), card.get('photo_type'))
+            await _clear_amount_edits(db, bid, gid, original_id)
+            await db.commit()
+            await _archive_card(db, bid, gid, data, {
+                'photo_file_id': card.get('photo_file_id'), 'photo_type': card.get('photo_type')})
+        try:
+            await _edit_query_card(query, _card_text(data) + '\n\n已录入，可在排卡时选择', reply_markup=None)
+        except TelegramError:
+            pass
+        await query.answer('已录入，可在排卡时选择')
