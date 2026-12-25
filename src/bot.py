@@ -83,7 +83,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^(开启结转|关闭结转)$'), billing.toggle_carry))
         application.add_handler(MessageHandler(filters.ALL, remember_update), group=-1)
         application.add_handler(MessageHandler(filters.Regex(r'^(撤销|撤销恢复|恢复)$'), billing.revoke_record))
-        application.add_handler(MessageHandler(filters.Regex(r'^(-\d|下发-\d)'), billing.handle_correction))
+        application.add_handler(MessageHandler(filters.Regex(r'^(-對|下发-對)'), billing.handle_correction))
         application.add_handler(MessageHandler(filters.Regex(r'^(导出|导出账单|导出Excel)$'), reports.export_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^网页账单$'), reports.web_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^删除全局操作人'), operator.remove_global_operator))
@@ -102,6 +102,12 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_pause, pattern=r'^yampause:[0-9a-f]{24}$'))
         application.add_handler(CallbackQueryHandler(group_sync.request_pause_button, pattern=r'^yampausereq:[0-9a-f]{24}:\d+$'))
+        # Card issuance: detect card info and arrange
+        application.add_handler(MessageHandler(
+            filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,
+            group_sync.maybe_create_card), group=-5)
+        application.add_handler(CallbackQueryHandler(group_sync.arrange_card, pattern=r'^yamcardarr:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(lambda u, c: u.callback_query.answer() if u.callback_query else None, pattern=r'^yamcardnoop$'))
         # 基础命令
         application.add_handler(CommandHandler("start", basic.start_billing))
         application.add_handler(CommandHandler(["help", "commands"], basic.show_help))
@@ -231,4 +237,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
