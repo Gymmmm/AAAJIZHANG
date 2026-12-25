@@ -208,6 +208,45 @@ async def _send_pause(context, gid, original_id, expected_pair=None, source_noti
         return '🛑 暂停通知已发送，等待确认；原消息未删除。', True
 
 
+async def _send_pause_request(context, gid, original_id, expected_pair=None, source_notice=None):
+    """Send the withdrawal confirmation notice to the peer group (deduplicated).
+
+    Returns (status_text, sent, state) where state is 'sent', 'pending', 'confirmed' or 'failed'.
+    """
+    bid = context.bot.id
+    async with asynccontextmanager(get_db)() as db:
+        pair = await _active_pair(db, bid, gid)
+        if not pair or (expected_pair is not None and expected_pair != pair['id']):
+            return '双群同步未开启或关联已失效，撤卡通知未发送。', False, 'failed'
+        mapped = await _read(db, _key(bid, 'msg', gid, original_id))
+        if not mapped or mapped['id'] != pair['id'] or mapped['peer'] != pair['peer']:
+            return '没有有效的消息关联，撤卡通知未发送。', False, 'failed'
+        index = _key(bid, 'pause_source', pair['id'], gid, original_id)
+        previous = await _read(db, index)
+        if previous:
+            old = await _read(db, _key(bid, 'pause', previous))
+            if old:
+                if old.get('confirmed'):
+                    return '该卡已确认下卡。', True, 'confirmed'
+                return '撤卡通知已发送，等待对方群确认下卡。', True, 'pending'
+        ident = secrets.token_hex(12)
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认下卡', callback_data='yampause:' + ident)]])
+        try:
+            notice = await context.bot.send_message(
+                chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击「✅ 确认下卡」。',
+                reply_to_message_id=mapped['message'], allow_sending_without_reply=False,
+                reply_markup=keyboard)
+        except TelegramError:
+            return '撤卡通知未送达，请人工联系确认。', False, 'failed'
+        await _write(db, _key(bid, 'pause', ident), {
+            'pair': pair['id'], 'source': gid, 'original': original_id,
+            'peer': pair['peer'], 'notice': notice.message_id, 'confirmed': False,
+            'source_notice': source_notice})
+        await _write(db, index, ident)
+        await db.commit()
+        return '撤卡通知已发送到对方群，等待对方确认下卡。', True, 'sent'
+
+
 async def request_pause(update, context):
     if not _group(update):
         return
@@ -1992,17 +2031,12 @@ async def _withdraw_card_callback(update, context, confirm: bool):
             await _set_query_markup(
                 query, _card_keyboard(pair_id, original_id, arranged=True, data=card.get('data') or {}))
             return await query.answer('已取消撤卡。')
-        request = {'source': gid, 'original': original_id, 'peer': pair['peer']}
-        await _mark_card_withdrawn(db, context.bot, bid, request, pair)
-        # Notify B group without requiring B to confirm.
-        if card.get('note'):
-            try:
-                await context.bot.send_message(
-                    chat_id=pair['peer'], text='🚫 已下卡',
-                    reply_to_message_id=card['note'], allow_sending_without_reply=True)
-            except TelegramError:
-                pass
-    await query.answer(WITHDRAWN_REMARK)
+        arranged_markup = _card_keyboard(pair_id, original_id, arranged=True, data=card.get('data') or {})
+    # Restore the master card buttons; the card stays active until B confirms 下卡.
+    await _set_query_markup(query, arranged_markup)
+    status, sent, state = await _send_pause_request(context, gid, original_id, expected_pair=pair_id,
+                                                    source_notice=query.message.message_id)
+    await query.answer(status, show_alert=True)
 
 
 async def confirm_withdraw_card(update, context):
@@ -2217,18 +2251,23 @@ async def _day_withdraw_decide(update, context, confirm):
         if not got:
             return
         gid, bid, uid, pair, original_id, card = got
-        if confirm and not (card.get('withdrawn') or (card.get('data') or {}).get('withdrawn')):
-            await _mark_card_withdrawn(db, context.bot, bid,
-                                       {'source': gid, 'original': original_id, 'peer': pair['peer']}, pair)
-            if card.get('note'):
-                try:
-                    await context.bot.send_message(
-                        chat_id=pair['peer'], text='🚫 已下卡',
-                        reply_to_message_id=card['note'], allow_sending_without_reply=True)
-                except TelegramError:
-                    pass
         await _refresh_day_lists(context.bot, db, bid, gid)
-    await query.answer(WITHDRAWN_REMARK if confirm else '已取消撤卡。')
+        # The prompt replaced this list message; restore it even if it is not tracked.
+        _, _, items = await _arranged_today(db, bid, gid)
+        page = await _day_page_of(db, bid, gid, query.message.message_id, items)
+        try:
+            await query.edit_message_text(_arranged_today_text(None, None, items, page),
+                                          reply_markup=_day_list_keyboard(pair['id'], items, page))
+        except TelegramError:
+            pass
+        withdrawn = bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'))
+    if not confirm:
+        return await query.answer('已取消撤卡。')
+    if withdrawn:
+        return await query.answer(WITHDRAWN_REMARK)
+    # Ask B to confirm; the card stays active until B clicks 确认下卡.
+    status, sent, state = await _send_pause_request(context, gid, original_id, expected_pair=pair['id'])
+    await query.answer(status, show_alert=True)
 
 
 async def confirm_day_withdraw(update, context):

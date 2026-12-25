@@ -1173,6 +1173,22 @@ class WithdrawRemarkTests(BReplyRelayTests):
         await group_sync.request_pause_button(upd, self.ctx)
         upd, q = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
         await group_sync.confirm_withdraw_card(upd, self.ctx)
+        await self._b_confirm_pending()
+        return q
+
+    async def _pending_requests(self):
+        async with self.sessions() as db:
+            rows = (await db.scalars(select(SystemConfig).where(
+                SystemConfig.key.startswith('group_sync:900:pause:', autoescape=True)))).all()
+            import json
+            return [(r.key.rsplit(':', 1)[1], json.loads(r.value)) for r in rows if r.value and json.loads(r.value)]
+
+    async def _b_confirm_pending(self):
+        reqs = await self._pending_requests()
+        ident, req = [x for x in reqs if not x[1].get('confirmed')][-1]
+        upd, q = self.cb('yampause:' + ident, req['notice'], gid=-2)
+        q.edit_message_text = AsyncMock()
+        await group_sync.confirm_pause(upd, self.ctx)
         return q
 
     def _edits(self, mock):
@@ -1476,6 +1492,7 @@ class WithdrawConfirmPromptTests(BCardButtonFormatTests):
         self.bot.edit_message_reply_markup = AsyncMock()
         upd, q = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
         await group_sync.confirm_withdraw_card(upd, self.ctx)
+        await self._b_confirm_pending()
         edits = [c.kwargs for c in self.bot.edit_message_reply_markup.call_args_list]
         a = [e for e in edits if e['chat_id'] == -1 and e['message_id'] == card['notice']]
         b = [e for e in edits if e['chat_id'] == -2 and e['message_id'] == card['note']]
@@ -1653,6 +1670,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         self.bot.edit_message_reply_markup = AsyncMock()
         upd, q = self.cb(f"yamdaywdok:{card['id']}:{original_id}", day_id)
         await group_sync.confirm_day_withdraw(upd, self.ctx)
+        await self._b_confirm_pending()
         _, stored = await self.card_record()
         self.assertTrue(stored['withdrawn'])
         day = [c.kwargs for c in self.bot.edit_message_text.call_args_list if c.kwargs['message_id'] == day_id]
@@ -1683,6 +1701,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         await group_sync.day_withdraw_prompt(upd, self.ctx)
         upd, q = self.cb(f"yamdaywdok:{card['id']}:{original_id}", day_id)
         await group_sync.confirm_day_withdraw(upd, self.ctx)
+        await self._b_confirm_pending()
         self.notices.clear()
         await self.call(group_sync.show_arranged_today, '当日排卡')
         text, kb = self.notices[-1]
@@ -1838,6 +1857,100 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         self.assertEqual(len(sent), 1, sent)
         self.assertEqual(sent[0]['text'], '🔔 派单通知\n山西 20000')
         self.assertEqual(sent[0]['reply_to_message_id'], card['notice'])
+
+    def _b_notices(self):
+        return [c.kwargs for c in self.bot.send_message.call_args_list
+                if c.kwargs.get('chat_id') == -2 and '撤卡通知' in str(c.kwargs.get('text', ''))]
+
+    async def _assert_still_active(self, card):
+        _, stored = await self.card_record()
+        self.assertFalse(stored.get('withdrawn'))
+        self.assertFalse((stored.get('data') or {}).get('withdrawn'))
+        edits = [c.kwargs for c in self.bot.edit_message_reply_markup.call_args_list]
+        for e in edits:
+            labels = [b.text for row in e['reply_markup'].inline_keyboard for b in row]
+            self.assertNotIn('🚫 已下卡', labels, e)
+        self.notices.clear()
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        self.assertNotIn('🚫 已下卡', self.notices[-1][0])
+
+    async def _assert_withdrawn_everywhere(self, card):
+        _, stored = await self.card_record()
+        self.assertTrue(stored['withdrawn'])
+        edits = [c.kwargs for c in self.bot.edit_message_reply_markup.call_args_list]
+        a = [e for e in edits if e['chat_id'] == -1 and e['message_id'] == card['notice']]
+        b = [e for e in edits if e['chat_id'] == -2 and e['message_id'] == card['note']]
+        self.assertEqual([[x.text for x in r] for r in a[-1]['reply_markup'].inline_keyboard], [['🚫 已下卡']])
+        self.assertEqual(b[-1]['reply_markup'].inline_keyboard[0][0].text, '🚫 已下卡')
+        self.assertNotIn('caption', a[-1])
+        self.assertNotIn('caption', b[-1])
+        self.bot.edit_message_caption.assert_not_called()
+        self.notices.clear()
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        self.assertIn('🚫 已下卡', self.notices[-1][0])
+
+    async def test_master_withdraw_request_waits_for_b_confirmation(self):
+        original_id, card = await self._arranged_card()
+        upd, q = self.cb(f"yampausereq:{card['id']}:{original_id}", card['notice'])
+        await group_sync.request_pause_button(upd, self.ctx)
+        self.bot.send_message.reset_mock()
+        self.bot.send_message.return_value = NS(message_id=960)
+        self.bot.edit_message_caption = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        self.bot.edit_message_reply_markup = AsyncMock()
+        upd, q = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
+        await group_sync.confirm_withdraw_card(upd, self.ctx)
+        notices = self._b_notices()
+        self.assertEqual(len(notices), 1, notices)
+        self.assertEqual(notices[0]['reply_to_message_id'], card['note'])
+        btn = notices[0]['reply_markup'].inline_keyboard[0][0]
+        self.assertEqual(btn.text, '✅ 确认下卡')
+        self.assertIn('等待对方确认下卡', q.answer.call_args.args[0])
+        restored = [[b.text for b in r] for r in q.edit_message_reply_markup.call_args.kwargs['reply_markup'].inline_keyboard]
+        self.assertEqual(restored, [['📝 5万内'], ['🌟优先', '✏️改额', '⛔️撤卡']])
+        await self._assert_still_active(card)
+        # repeated confirmation does not spam B
+        self.bot.send_message.reset_mock()
+        upd, q = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
+        await group_sync.confirm_withdraw_card(upd, self.ctx)
+        self.assertEqual(self._b_notices(), [])
+        self.assertEqual(len([x for x in await self._pending_requests() if not x[1].get('confirmed')]), 1)
+        # B confirms
+        self.bot.edit_message_reply_markup = AsyncMock()
+        bq = await self._b_confirm_pending()
+        bq.edit_message_text.assert_awaited()
+        self.assertIsNone(bq.edit_message_text.call_args.kwargs.get('reply_markup'))
+        await self._assert_withdrawn_everywhere(card)
+
+    async def test_day_list_withdraw_request_waits_for_b_confirmation(self):
+        original_id, card = await self._arranged_card()
+        day_id = await self._show_day()
+        upd, q = self.cb(f"yamdaywd:{card['id']}:{original_id}", day_id)
+        await group_sync.day_withdraw_prompt(upd, self.ctx)
+        self.bot.send_message.reset_mock()
+        self.bot.send_message.return_value = NS(message_id=961)
+        self.bot.edit_message_caption = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        self.bot.edit_message_reply_markup = AsyncMock()
+        upd, q = self.cb(f"yamdaywdok:{card['id']}:{original_id}", day_id)
+        await group_sync.confirm_day_withdraw(upd, self.ctx)
+        notices = self._b_notices()
+        self.assertEqual(len(notices), 1, notices)
+        self.assertEqual(notices[0]['reply_to_message_id'], card['note'])
+        self.assertEqual(notices[0]['reply_markup'].inline_keyboard[0][0].text, '✅ 确认下卡')
+        self.assertIn('等待对方确认下卡', q.answer.call_args.args[0])
+        c = q.edit_message_text.call_args
+        kw = dict(c.kwargs)
+        if c.args:
+            kw['text'] = c.args[0]
+        self.assertEqual(kw['text'], '当日排卡（19:00日切）\n1. 张三  5万内')
+        self.assertEqual([b.text for b in kw['reply_markup'].inline_keyboard[0]],
+                         ['1.🌟优先', '1.✏️改额', '1.⛔️撤卡'])
+        await self._assert_still_active(card)
+        self.bot.edit_message_reply_markup = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        await self._b_confirm_pending()
+        await self._assert_withdrawn_everywhere(card)
 
 for _n in dir(CardCollectionTests):
     if _n.startswith('test_'):
