@@ -511,7 +511,7 @@ def _card_bank(data: dict) -> str:
     return (data.get('银行') or '').strip() or _bank_from_branch(data.get('开户行'))
 
 
-def _card_text(data: dict, arranged: bool = False) -> str:
+def _card_text(data: dict, arranged: bool = False, b_group: bool = False) -> str:
     data = data or {}
     lines = [
         f"姓名：{data.get('姓名') or '—'}",
@@ -522,9 +522,17 @@ def _card_text(data: dict, arranged: bool = False) -> str:
     lines += [
         f"卡号：{data.get('卡号') or '—'}",
         f"开户行：{data.get('开户行') or '—'}",
-        f"金额：{data.get('金额') or '—'}",
+        # B group sees the amount as 备注; a separate B remark (if any) stays on the same 备注 line.
+        (f"备注：{_b_remark(data)}" if b_group else f"金额：{data.get('金额') or '—'}"),
     ]
     return '\n'.join(lines)
+
+
+def _b_remark(data: dict) -> str:
+    amount = str(data.get('金额') or '').strip()
+    extra = str(data.get('B备注') or '').strip()
+    parts = [p for p in (amount, extra) if p]
+    return ' '.join(parts) if parts else '—'
 
 
 def _is_media_message(message) -> bool:
@@ -561,13 +569,13 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=Non
         return InlineKeyboardMarkup([
             [InlineKeyboardButton(label, callback_data=f'yamcardamt:{pair_id}:{msg_id}')],
             [
-                InlineKeyboardButton('✅ 排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'),
-                InlineKeyboardButton('仅录入', callback_data=f'yamcardonly:{pair_id}:{msg_id}'),
+                InlineKeyboardButton('💳排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'),
+                InlineKeyboardButton('📑仅录入', callback_data=f'yamcardonly:{pair_id}:{msg_id}'),
             ],
         ])
     row = [
-        InlineKeyboardButton('✅ 已排', callback_data='yamcardnoop'),
-        InlineKeyboardButton('🛑 撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
+        InlineKeyboardButton('✅已排', callback_data='yamcardnoop'),
+        InlineKeyboardButton('⛔️撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
     ]
     return InlineKeyboardMarkup([row])
 
@@ -1122,6 +1130,8 @@ async def collect_card_info(update, context):
     text = msg.text or msg.caption or ''
     if text.strip() in ('排卡', '撤卡', '同步', '删卡'):
         return
+    if msg.reply_to_message:
+        await relay_b_card_reply(update, context)
     if _is_b_group(gid):
         return
     async with asynccontextmanager(get_db)() as db:
@@ -1194,7 +1204,7 @@ async def arrange_card(update, context):
             return await query.answer('已取消排卡。', show_alert=True)
         if card.get('record_only'):
             return await query.answer('已录入，不能排卡。', show_alert=True)
-        note_text = _card_text(card['data'], arranged=True)
+        note_text = _card_text(card['data'], arranged=True, b_group=True)
         note_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
             '📝 备注', callback_data=f'yamcardnote:{pair_id}:{original_id}')]])
         file_id = card.get('photo_file_id')
@@ -1480,3 +1490,156 @@ async def record_card_only(update, context):
         except TelegramError:
             pass
         await query.answer('已录入，可在排卡时选择')
+
+
+# ---------- B-group reply relay back to the A-group card ----------
+
+_RELAY_FIVE_DIGIT = re.compile(r'(?<!\d)[1-9]\d{4}(?!\d)')
+_RELAY_WAN = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s*万(以内|内)?')
+
+_PROVINCES = (
+    '北京', '天津', '上海', '重庆', '河北', '山西', '辽宁', '吉林', '黑龙江', '江苏', '浙江', '安徽',
+    '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '海南', '四川', '贵州', '云南', '陕西',
+    '甘肃', '青海', '台湾', '内蒙古', '广西', '西藏', '宁夏', '新疆', '香港', '澳门',
+)
+_CITIES = (
+    # 河北
+    '石家庄', '唐山', '秦皇岛', '邯郸', '邢台', '保定', '张家口', '承德', '沧州', '廊坊', '衡水',
+    # 山西
+    '太原', '大同', '阳泉', '长治', '晋城', '朔州', '晋中', '运城', '忻州', '临汾', '吕梁',
+    # 内蒙古
+    '呼和浩特', '包头', '乌海', '赤峰', '通辽', '鄂尔多斯', '呼伦贝尔', '巴彦淖尔', '乌兰察布',
+    # 辽宁
+    '沈阳', '大连', '鞍山', '抚顺', '本溪', '丹东', '锦州', '营口', '阜新', '辽阳', '盘锦', '铁岭', '朝阳', '葫芦岛',
+    # 吉林
+    '长春', '四平', '辽源', '通化', '白山', '松原', '白城', '延边',
+    # 黑龙江
+    '哈尔滨', '齐齐哈尔', '鸡西', '鹤岗', '双鸭山', '大庆', '伊春', '佳木斯', '七台河', '牡丹江', '黑河', '绥化',
+    # 江苏
+    '南京', '无锡', '徐州', '常州', '苏州', '南通', '连云港', '淮安', '盐城', '扬州', '镇江', '泰州', '宿迁',
+    # 浙江
+    '杭州', '宁波', '温州', '嘉兴', '湖州', '绍兴', '金华', '衢州', '舟山', '台州', '丽水',
+    # 安徽
+    '合肥', '芜湖', '蚌埠', '淮南', '马鞍山', '淮北', '铜陵', '安庆', '黄山', '滁州', '阜阳', '宿州', '六安', '亳州', '池州', '宣城',
+    # 福建
+    '福州', '厦门', '莆田', '三明', '泉州', '漳州', '南平', '龙岩', '宁德',
+    # 江西
+    '南昌', '景德镇', '萍乡', '九江', '新余', '鹰潭', '赣州', '吉安', '宜春', '抚州', '上饶',
+    # 山东
+    '济南', '青岛', '淄博', '枣庄', '东营', '烟台', '潍坊', '济宁', '泰安', '威海', '日照', '临沂', '德州', '聊城', '滨州', '菏泽',
+    # 河南
+    '郑州', '开封', '洛阳', '平顶山', '安阳', '鹤壁', '新乡', '焦作', '濮阳', '许昌', '漯河', '三门峡', '南阳', '商丘', '信阳', '周口', '驻马店',
+    # 湖北
+    '武汉', '黄石', '十堰', '宜昌', '襄阳', '鄂州', '荆门', '孝感', '荆州', '黄冈', '咸宁', '随州', '恩施',
+    # 湖南
+    '长沙', '株洲', '湘潭', '衡阳', '邵阳', '岳阳', '常德', '张家界', '益阳', '郴州', '永州', '怀化', '娄底',
+    # 广东
+    '广州', '韶关', '深圳', '珠海', '汕头', '佛山', '江门', '湛江', '茂名', '肇庆', '惠州', '梅州', '汕尾', '河源', '阳江', '清远', '东莞', '中山', '潮州', '揭阳', '云浮',
+    # 广西
+    '南宁', '柳州', '桂林', '梧州', '北海', '防城港', '钦州', '贵港', '玉林', '百色', '贺州', '河池', '来宾', '崇左',
+    # 海南
+    '海口', '三亚',
+    # 四川
+    '成都', '自贡', '攀枝花', '泸州', '德阳', '绵阳', '广元', '遂宁', '内江', '乐山', '南充', '眉山', '宜宾', '广安', '达州', '雅安', '巴中', '资阳',
+    # 贵州
+    '贵阳', '六盘水', '遵义', '安顺', '毕节', '铜仁',
+    # 云南
+    '昆明', '曲靖', '玉溪', '保山', '昭通', '丽江', '普洱', '临沧',
+    # 西藏
+    '拉萨',
+    # 陕西
+    '西安', '铜川', '宝鸡', '咸阳', '渭南', '延安', '汉中', '榆林', '安康', '商洛',
+    # 甘肃
+    '兰州', '嘉峪关', '金昌', '白银', '天水', '武威', '张掖', '平凉', '酒泉', '庆阳', '定西', '陇南',
+    # 青海
+    '西宁',
+    # 宁夏
+    '银川', '石嘴山', '吴忠', '固原', '中卫',
+    # 新疆
+    '乌鲁木齐', '克拉玛依',
+    # 常见县级市
+    '义乌', '昆山', '江阴', '张家港', '常熟', '慈溪', '余姚', '晋江', '石狮', '宜兴', '丹阳', '诸暨',
+)
+# Names that are also ordinary words; only accept them with an explicit 省/市 suffix.
+_AMBIGUOUS_REGIONS = {'朝阳', '黄山', '中山', '白银', '白山', '大同', '合作'}
+_REGION_SUFFIX = r'(?:省|市|壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区)?'
+_REGION_RE = re.compile(
+    '(' + '|'.join(sorted(set(_PROVINCES + _CITIES), key=len, reverse=True)) + ')('
+    + _REGION_SUFFIX + ')'
+)
+_REGION_BANK_AFTER = re.compile(r'^\s*(?:银行|信用社|农商|农信|商行|村镇)')
+
+
+def _relay_amount(text: str):
+    """B-reply amount: standalone 5-digit 10000-99999 first, else a 万 expression."""
+    text = text or ''
+    m = _RELAY_FIVE_DIGIT.search(text)
+    if m:
+        return m.group(0)
+    m = _RELAY_WAN.search(text)
+    if m:
+        num = m.group(1)
+        if '.' in num:
+            num = num.rstrip('0').rstrip('.')
+        return num + '万' + (m.group(2) or '')
+    return None
+
+
+def _relay_region(text: str):
+    """First province/city name in text, normalized without trailing 省/市. None if absent."""
+    text = text or ''
+    for m in _REGION_RE.finditer(text):
+        name, suffix = m.group(1), m.group(2)
+        if name in _AMBIGUOUS_REGIONS and not suffix:
+            continue
+        if _REGION_BANK_AFTER.match(text[m.end():]):
+            continue  # e.g. 吉林银行, 北京银行
+        return name
+    return None
+
+
+def _relay_text(text: str):
+    amount = _relay_amount(text)
+    if not amount:
+        return None
+    region = _relay_region(text)
+    return f'B群：{region} {amount}' if region else f'B群：{amount}'
+
+
+async def relay_b_card_reply(update, context):
+    """B group replies to a synced card -> relay amount (and region) under the A-group card."""
+    if not _group(update):
+        return
+    msg, gid, bid = update.effective_message, update.effective_chat.id, context.bot.id
+    replied = getattr(msg, 'reply_to_message', None)
+    if not replied:
+        return
+    text = msg.text or msg.caption or ''
+    if not text.strip():
+        return
+    async with asynccontextmanager(get_db)() as db:
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return
+        mapped = await _read(db, _key(bid, 'msg', gid, replied.message_id))
+        if not mapped or mapped.get('id') != pair['id'] or mapped.get('peer') != pair['peer']:
+            return
+        a_gid, original_id = pair['peer'], mapped.get('message')
+        card = await _read(db, _key(bid, 'card', a_gid, original_id))
+        if not isinstance(card, dict) or not card.get('arranged') or card.get('note') != replied.message_id:
+            return  # replied message is not a synced card in B
+        relay = _relay_text(text)
+        if not relay:
+            return
+        receipt = _key(bid, 'brelay', gid, msg.message_id)
+        if await _read(db, receipt):
+            return
+        notice = card.get('notice') or original_id
+        try:
+            await context.bot.send_message(
+                chat_id=a_gid, text=relay, reply_to_message_id=notice,
+                allow_sending_without_reply=True)
+        except TelegramError:
+            return
+        await _write(db, receipt, {'id': pair['id']})
+        await db.commit()
