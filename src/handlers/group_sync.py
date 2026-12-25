@@ -10,7 +10,7 @@ from sqlalchemy import select
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from ..models import SystemConfig, get_db
-from .operator import require_manager, is_operator
+from .operator import require_manager, is_operator, is_bot_admin
 
 logger = logging.getLogger(__name__)
 
@@ -1039,6 +1039,111 @@ def _is_b_group(gid) -> bool:
     return gid == CARD_B_GROUP_ID
 
 
+# ---------- 私信卡资料（仅限管理员，与 A 群共用同一份档案） ----------
+
+ADMIN_ONLY_TEXT = '仅限管理员操作'
+PRIVATE_ARRANGE_TEXT = '排卡请到 A 群操作'
+_ARCHIVE_CMD_RE = re.compile(r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$')
+
+
+def _is_private(update) -> bool:
+    chat = update.effective_chat
+    return bool(chat and chat.type == 'private' and update.effective_user and not update.effective_user.is_bot)
+
+
+async def _resolve_a_group_id(db, bid):
+    """A group whose 卡资料 archive is shared with admin private chats."""
+    prefix = _key(bid, 'pair') + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    members = {}
+    for row in rows:
+        try:
+            gid = int(row.key[len(prefix):])
+            pair = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(pair, dict) or not pair.get('enabled') or pair.get('peer') is None:
+            continue
+        other = await _read(db, _key(bid, 'pair', pair['peer']))
+        if isinstance(other, dict) and other.get('enabled') and other.get('peer') == gid \
+                and other.get('id') == pair.get('id'):
+            members[gid] = pair
+    if CARD_A_GROUP_ID in members:
+        return CARD_A_GROUP_ID
+    for gid, pair in members.items():
+        if pair.get('peer') == CARD_B_GROUP_ID and gid != CARD_B_GROUP_ID:
+            return gid
+    candidates = sorted(g for g in members if g != CARD_B_GROUP_ID)
+    if not candidates:
+        return CARD_A_GROUP_ID
+    with_data = []
+    for gid in candidates:
+        for kind in ('card', 'card_archive'):
+            found = await db.scalar(select(SystemConfig.key).where(
+                SystemConfig.key.startswith(_key(bid, kind, gid) + ':', autoescape=True)).limit(1))
+            if found is None and kind == 'card_archive':
+                found = await db.scalar(select(SystemConfig.key).where(
+                    SystemConfig.key == _key(bid, kind, gid)).limit(1))
+            if found is not None:
+                with_data.append(gid)
+                break
+    if len(set(with_data)) == 1:
+        return with_data[0]
+    return max(candidates)
+
+
+async def _archive_scope(update, context, db, callback=False):
+    """Archive access scope: (chat_id, archive_gid, bid, uid, private) or None after refusing.
+
+    chat_id keys per-chat sessions; archive_gid is the A group owning the shared archive.
+    """
+    query = update.callback_query if callback else None
+    bid = context.bot.id
+    uid = update.effective_user.id if update.effective_user else None
+    if _is_private(update):
+        chat_id = update.effective_chat.id
+        if not is_bot_admin(uid):
+            if callback:
+                await query.answer(ADMIN_ONLY_TEXT, show_alert=True)
+            elif update.effective_message:
+                await update.effective_message.reply_text(ADMIN_ONLY_TEXT)
+            return None
+        return chat_id, await _resolve_a_group_id(db, bid), bid, uid, True
+    if callback:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return None
+        gid, bid, uid = ids
+        return gid, gid, bid, uid, False
+    if not _group(update):
+        return None
+    msg, gid = update.effective_message, update.effective_chat.id
+    if _is_b_group(gid):
+        await msg.reply_text(A_GROUP_ONLY_TEXT)
+        return None
+    if not await is_operator(uid, gid, db):
+        await msg.reply_text('只有授权操作人可以查看卡资料。')
+        return None
+    return gid, gid, bid, uid, False
+
+
+def _private_pending_key(bid, chat_id, uid):
+    return _key(bid, 'card_pending', chat_id, uid)
+
+
+def _missing_archive_entry(pending, photo_ok):
+    missing = []
+    data = _fill_bank(pending.get('data') or {})
+    pending['data'] = data
+    for field in ('姓名', '银行', '卡号', '开户行'):
+        if not (data.get(field) or '').strip():
+            missing.append(field)
+    if not photo_ok:
+        missing.append('身份证照片')
+    return missing
+
+
 def _archive_key(bid, gid):
     return _key(bid, 'card_archive', gid)
 
@@ -1151,13 +1256,13 @@ def _archive_list_text(items) -> str:
     return f'📇 本群卡资料（共 {len(items)} 条，最新在前）\n点击查看详情。'
 
 
-def _archive_detail_keyboard(index, item):
+def _archive_detail_keyboard(index, item, private=False):
     token = _archive_token(item)
+    first = [InlineKeyboardButton('✏️ 修改', callback_data=f'yamcardmod:{index}:{token}')]
+    if not private:
+        first.insert(0, InlineKeyboardButton('💳 立即排卡', callback_data=f'yamcardarrnow:{index}:{token}'))
     return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton('💳 立即排卡', callback_data=f'yamcardarrnow:{index}:{token}'),
-            InlineKeyboardButton('✏️ 修改', callback_data=f'yamcardmod:{index}:{token}'),
-        ],
+        first,
         [
             InlineKeyboardButton('🗑 删除', callback_data=f'yamcarddel:{index}:{token}'),
             InlineKeyboardButton('⬅️ 返回列表', callback_data='yamcardlist'),
@@ -1185,14 +1290,12 @@ def _identity_detail_text(item) -> str:
 
 async def show_card_archive(update, context):
     """卡资料 / /卡资料 / 查看卡资料: list cards recorded in this group."""
-    if not _group(update):
-        return
-    msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
+    msg = update.effective_message
     async with asynccontextmanager(get_db)() as db:
-        if _is_b_group(gid):
-            return await msg.reply_text(A_GROUP_ONLY_TEXT)
-        if not await is_operator(uid, gid, db):
-            return await msg.reply_text('只有授权操作人可以查看卡资料。')
+        scope = await _archive_scope(update, context, db)
+        if not scope:
+            return
+        chat_id, gid, bid, uid, private = scope
         items = await _load_archive(db, bid, gid)
     await msg.reply_text(_archive_list_text(items), reply_markup=_archive_list_keyboard(items))
 
@@ -1201,24 +1304,21 @@ async def view_card_archive(update, context):
     query = update.callback_query
     if not query or not query.data:
         return
-    if not _group(update):
-        return await query.answer('仅限群内操作。', show_alert=True)
-    gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     try:
         index = int(query.data.split(':')[1])
     except (ValueError, IndexError):
         return await query.answer('卡资料无效。', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
-        if _is_b_group(gid):
-            return await query.answer(A_GROUP_ONLY_TEXT, show_alert=True)
-        if not await is_operator(uid, gid, db):
-            return await query.answer('仅限授权操作人。', show_alert=True)
+        scope = await _archive_scope(update, context, db, callback=True)
+        if not scope:
+            return
+        chat_id, gid, bid, uid, private = scope
         items = await _load_archive(db, bid, gid)
     if index < 0 or index >= len(items):
         return await query.answer('卡资料已更新，请重新发送「卡资料」。', show_alert=True)
     try:
         await query.edit_message_text(_identity_detail_text(items[index]),
-                                      reply_markup=_archive_detail_keyboard(index, items[index]))
+                                      reply_markup=_archive_detail_keyboard(index, items[index], private))
     except TelegramError:
         pass
     await query.answer()
@@ -1227,10 +1327,10 @@ async def view_card_archive(update, context):
 async def _archive_callback_item(update, context, db):
     """Resolve a 卡资料 detail callback to (gid, bid, items, index). Answers and returns None on failure."""
     query = update.callback_query
-    ids = await _callback_guard(update, context, db)
-    if not ids:
+    scope = await _archive_scope(update, context, db, callback=True)
+    if not scope:
         return None
-    gid, bid, uid = ids
+    chat_id, gid, bid, uid, private = scope
     parts = query.data.split(':')
     try:
         index = int(parts[1])
@@ -1244,7 +1344,7 @@ async def _archive_callback_item(update, context, db):
     if index < 0 or index >= len(items):
         await query.answer('卡资料已更新，请重新发送「卡资料」。', show_alert=True)
         return None
-    return gid, bid, items, index
+    return gid, bid, items, index, chat_id, private
 
 
 async def _edit_query_text(query, text, markup):
@@ -1260,10 +1360,10 @@ async def show_archive_list(update, context):
     if not query:
         return
     async with asynccontextmanager(get_db)() as db:
-        ids = await _callback_guard(update, context, db)
-        if not ids:
+        scope = await _archive_scope(update, context, db, callback=True)
+        if not scope:
             return
-        gid, bid, uid = ids
+        chat_id, gid, bid, uid, private = scope
         items = await _load_archive(db, bid, gid)
     await _edit_query_text(query, _archive_list_text(items), _archive_list_keyboard(items))
     await query.answer()
@@ -1278,7 +1378,7 @@ async def delete_archive_prompt(update, context):
         got = await _archive_callback_item(update, context, db)
         if not got:
             return
-        gid, bid, items, index = got
+        gid, bid, items, index, chat_id, private = got
     item = items[index]
     token = _archive_token(item)
     markup = InlineKeyboardMarkup([[
@@ -1298,9 +1398,9 @@ async def cancel_archive_delete(update, context):
         got = await _archive_callback_item(update, context, db)
         if not got:
             return
-        gid, bid, items, index = got
+        gid, bid, items, index, chat_id, private = got
     await _edit_query_text(query, _identity_detail_text(items[index]),
-                           _archive_detail_keyboard(index, items[index]))
+                           _archive_detail_keyboard(index, items[index], private))
     await query.answer('已取消删除。')
 
 
@@ -1323,7 +1423,7 @@ async def confirm_archive_delete(update, context):
         got = await _archive_callback_item(update, context, db)
         if not got:
             return
-        gid, bid, items, index = got
+        gid, bid, items, index, chat_id, private = got
         removed = items[index]
         ident = _identity_id(removed)
         stored = await _read(db, _archive_key(bid, gid))
@@ -1404,11 +1504,15 @@ async def arrange_archive_now(update, context):
     query = update.callback_query
     if not query or not query.data:
         return
+    if _is_private(update):
+        if not is_bot_admin(update.effective_user.id):
+            return await query.answer(ADMIN_ONLY_TEXT, show_alert=True)
+        return await query.answer(PRIVATE_ARRANGE_TEXT, show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         got = await _archive_callback_item(update, context, db)
         if not got:
             return
-        gid, bid, items, index = got
+        gid, bid, items, index, chat_id, private = got
         pair = await _active_pair(db, bid, gid)
         if not pair:
             return await query.answer('双群同步未开启，无法排卡。', show_alert=True)
@@ -1425,12 +1529,13 @@ async def edit_archive_prompt(update, context):
         got = await _archive_callback_item(update, context, db)
         if not got:
             return
-        gid, bid, items, index = got
+        gid, bid, items, index, chat_id, private = got
         uid = update.effective_user.id
         item = items[index]
         if await _has_active_arranged_card(db, bid, gid, item):
             return await query.answer(ARRANGED_EDIT_BLOCKED_TEXT, show_alert=True)
-        await _write(db, _archive_edit_key(bid, gid, uid), {
+        await _write(db, _archive_edit_key(bid, chat_id, uid), {
+            'archive_gid': gid,
             'ident': _identity_id(item),
             'token': _archive_token(item),
             'msg_id': query.message.message_id if query.message else None,
@@ -1439,7 +1544,7 @@ async def edit_archive_prompt(update, context):
         await db.commit()
     try:
         await context.bot.send_message(
-            chat_id=gid,
+            chat_id=chat_id,
             text=(f'正在修改「{_identity_label(item)}」的卡资料。\n'
                   '请直接回复要更新的内容（可发部分或全部：姓名 / 银行 / 卡号 / 开户行、身份证照片，或金额如 10万内）。\n'
                   '30 分钟内有效。'),
@@ -1460,6 +1565,8 @@ async def _apply_archive_edit(db, context, msg, bid, gid, uid, edit_key, edit) -
     amount = _parse_amount(text) or _parse_remark_amount(text)
     if not fields and not media and not amount:
         return False
+    chat_id = gid
+    gid = edit.get('archive_gid') or gid
     items = await _load_archive(db, bid, gid)
     target_ident = edit.get('ident')
     target_token = edit.get('token')
@@ -1511,7 +1618,7 @@ async def _apply_archive_edit(db, context, msg, bid, gid, uid, edit_key, edit) -
     await _write(db, edit_key, None)
     await db.commit()
     await msg.reply_text('✅ 卡资料已更新：\n\n' + _identity_detail_text(updated),
-                         reply_markup=_archive_detail_keyboard(0, updated))
+                         reply_markup=_archive_detail_keyboard(0, updated, chat_id != gid))
     return True
 
 
@@ -1610,22 +1717,39 @@ async def new_card_entry(update, context):
     query = update.callback_query
     if not query:
         return
+    private = _is_private(update)
     async with asynccontextmanager(get_db)() as db:
-        ids = await _callback_guard(update, context, db)
-        if not ids:
-            return
-        gid, bid, uid = ids
-        pair = await _active_pair(db, bid, gid)
-        if not pair:
-            return await query.answer('双群同步未开启，无法排卡。', show_alert=True)
-        await _write(db, _key(bid, 'card_pending', gid, uid), {
-            'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
-            'data': {}, 'has_photo': False, 'amount': None})
-        await db.commit()
+        if private:
+            scope = await _archive_scope(update, context, db, callback=True)
+            if not scope:
+                return
+            chat_id, archive_gid, bid, uid, private = scope
+            await _write(db, _private_pending_key(bid, chat_id, uid), {
+                'archive_only': True, 'archive_gid': archive_gid,
+                'expires': time.time() + CARD_PENDING_TTL,
+                'data': {}, 'has_photo': False, 'amount': None})
+            await db.commit()
+        else:
+            ids = await _callback_guard(update, context, db)
+            if not ids:
+                return
+            gid, bid, uid = ids
+            pair = await _active_pair(db, bid, gid)
+            if not pair:
+                return await query.answer('双群同步未开启，无法排卡。', show_alert=True)
+            await _write(db, _key(bid, 'card_pending', gid, uid), {
+                'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+                'data': {}, 'has_photo': False, 'amount': None})
+            await db.commit()
     try:
-        await query.edit_message_text(
-            '请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。\n'
-            '三项齐全后才会生成卡片，30 分钟内有效。')
+        if private:
+            await query.edit_message_text(
+                '请发送卡信息（姓名 / 银行 / 卡号 / 开户行）和身份证照片（图片或文件），金额可选。\n'
+                '补齐后保存到卡资料，30 分钟内有效。')
+        else:
+            await query.edit_message_text(
+                '请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。\n'
+                '三项齐全后才会生成卡片，30 分钟内有效。')
     except TelegramError:
         pass
     await query.answer()
@@ -3136,3 +3260,69 @@ async def correct_card(update, context):
     if not sent:
         return await msg.reply_text(status)
     await msg.reply_text('该卡已排，已向 B 群发送撤卡通知，等待 B 群确认下卡后自动进入纠错重录。')
+
+
+async def collect_private_archive(update, context) -> bool:
+    """Admin private chat: continue a 卡资料 新增 / 修改 session. Returns True if handled."""
+    if not _is_private(update) or not update.effective_message:
+        return False
+    msg, chat_id, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
+    if not is_bot_admin(uid):
+        return False
+    async with asynccontextmanager(get_db)() as db:
+        edit_key = _archive_edit_key(bid, chat_id, uid)
+        edit = await _read(db, edit_key)
+        if isinstance(edit, dict) and edit.get('expires', 0) >= time.time():
+            if await _apply_archive_edit(db, context, msg, bid, chat_id, uid, edit_key, edit):
+                return True
+        pending_key = _private_pending_key(bid, chat_id, uid)
+        pending = await _read(db, pending_key)
+        if not isinstance(pending, dict) or not pending.get('archive_only'):
+            return False
+        now = time.time()
+        if pending.get('expires', 0) + CARD_PENDING_GRACE < now:
+            return False
+        archive_gid = pending.get('archive_gid') or await _resolve_a_group_id(db, bid)
+        pending.setdefault('data', {})
+        if not _absorb(pending, msg):
+            return False
+        pending['expires'] = now + CARD_PENDING_TTL
+        photo_ok = await _resolve_photo(db, bid, pending)
+        missing = _missing_archive_entry(pending, photo_ok)
+        if missing:
+            await _write(db, pending_key, pending)
+            await db.commit()
+            await msg.reply_text('还缺少：' + '、'.join(missing) + '，请继续发送补齐后保存到卡资料。\n30 分钟内有效。')
+            return True
+        data = dict(pending.get('data') or {})
+        if pending.get('amount'):
+            data['金额'] = pending['amount']
+        _fill_bank(data)
+        if pending.get('photo_new') and pending.get('photo_file_id'):
+            await _save_id_photo(db, bid, data, pending['photo_file_id'], pending.get('photo_type'))
+        await _write(db, pending_key, None)
+        await db.commit()
+        await _archive_card(db, bid, archive_gid, data, pending)
+        items = await _load_archive(db, bid, archive_gid)
+    await msg.reply_text('✅ 已保存到卡资料。\n\n' + _archive_list_text(items),
+                         reply_markup=_archive_list_keyboard(items))
+    return True
+
+
+async def handle_private_card_archive(update, context) -> bool:
+    """Private chat entry: 卡资料 command (admin only) or an active admin archive session."""
+    if not _is_private(update) or not update.effective_message:
+        return False
+    msg = update.effective_message
+    text = (msg.text or '').strip()
+    if text and _ARCHIVE_CMD_RE.match(text):
+        if not is_bot_admin(update.effective_user.id):
+            await msg.reply_text(ADMIN_ONLY_TEXT)
+            return True
+        await show_card_archive(update, context)
+        return True
+    if msg.text and not msg.photo and not msg.document:
+        from . import query as _query
+        if _query.Z_AMOUNT_RE.match(msg.text) or text.lower().lstrip('/') == 'h0':
+            return False
+    return await collect_private_archive(update, context)

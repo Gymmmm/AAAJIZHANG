@@ -204,6 +204,10 @@ async def private_menu(update, context):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     from telegram.ext import ApplicationHandlerStop
     msg = update.message
+    if msg:
+        from . import group_sync
+        if await group_sync.handle_private_card_archive(update, context):
+            raise ApplicationHandlerStop
     if msg and msg.text:
         from . import query
         if query.Z_AMOUNT_RE.match(msg.text):
