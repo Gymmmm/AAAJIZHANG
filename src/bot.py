@@ -85,6 +85,8 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^(?:绑定群组(?:\s+[A-Za-z0-9]+)?|同步状态|开启同步|关闭同步|解绑同步)$'), group_sync.manage_sync))
         application.add_handler(MessageHandler(filters.Regex(r'^同步$'), group_sync.sync_message))
         application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
+        application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_pause, pattern=r'^yampause:[0-9a-f]{24}$'))
         # 基础命令
         application.add_handler(CommandHandler("start", basic.start_billing))
         application.add_handler(CommandHandler(["help", "commands"], basic.show_help))
