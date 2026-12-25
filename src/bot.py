@@ -115,6 +115,7 @@ class AccountingBot:
             filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,
             group_sync.collect_card_info), group=-5)
         application.add_handler(CallbackQueryHandler(group_sync.arrange_card, pattern=r'^yamcardarr:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_card, pattern=r'^yamcardcancel$'))
         application.add_handler(CallbackQueryHandler(answer_arranged_card, pattern=r'^yamcardnoop$'))
         # 基础命令
         application.add_handler(CommandHandler("start", basic.start_billing))

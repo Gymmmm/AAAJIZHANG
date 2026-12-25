@@ -339,12 +339,16 @@ def _card_text(data: dict, arranged: bool = False) -> str:
 
 
 def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False):
-    row = []
     if not arranged:
-        row.append(InlineKeyboardButton('排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'))
+        row = [
+            InlineKeyboardButton('排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'),
+            InlineKeyboardButton('取消排卡', callback_data='yamcardcancel'),
+        ]
     else:
-        row.append(InlineKeyboardButton('已排', callback_data='yamcardnoop'))
-    row.append(InlineKeyboardButton('🛑 撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'))
+        row = [
+            InlineKeyboardButton('已排', callback_data='yamcardnoop'),
+            InlineKeyboardButton('🛑 撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
+        ]
     return InlineKeyboardMarkup([row])
 
 
@@ -445,6 +449,8 @@ async def arrange_card(update, context):
             return await query.answer('卡片关联失效。', show_alert=True)
         if card.get('arranged'):
             return await query.answer('已排。')
+        if card.get('cancelled'):
+            return await query.answer('已取消排卡。', show_alert=True)
         note_text = '备注\n' + _card_text(card['data'], arranged=True)
         try:
             note = await context.bot.send_message(
@@ -468,3 +474,48 @@ async def arrange_card(update, context):
         except TelegramError:
             pass
         await query.answer('已排，已同步备注到对方群。')
+
+
+async def _find_card_by_notice(db, bid, gid, notice_id):
+    """Locate the card record whose notice message carries the clicked button."""
+    prefix = _key(bid, 'card', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    for row in rows:
+        try:
+            card = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if isinstance(card, dict) and card.get('notice') == notice_id:
+            return row.key, card
+    return None, None
+
+
+async def cancel_card(update, context):
+    """取消排卡: drop an unarranged card's buttons; nothing is sent to the peer group."""
+    query = update.callback_query
+    if not query or not query.message:
+        return
+    if not _group(update):
+        return await query.answer('仅限群内操作。', show_alert=True)
+    gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
+    async with asynccontextmanager(get_db)() as db:
+        if not await is_operator(uid, gid, db):
+            return await query.answer('仅限授权操作人。', show_alert=True)
+        key, card = await _find_card_by_notice(db, bid, gid, query.message.message_id)
+        if not card:
+            return await query.answer('卡片关联失效。', show_alert=True)
+        if card.get('arranged'):
+            return await query.answer('已排，不能取消排卡。', show_alert=True)
+        if not card.get('cancelled'):
+            card['cancelled'] = True
+            await _write(db, key, card)
+            await db.commit()
+        try:
+            await query.edit_message_text(
+                _card_text(card.get('data') or {}) + '\n\n已取消排卡',
+                reply_markup=None,
+            )
+        except TelegramError:
+            pass
+        await query.answer('已取消排卡')
