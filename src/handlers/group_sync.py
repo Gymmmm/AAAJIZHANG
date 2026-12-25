@@ -286,7 +286,10 @@ async def confirm_pause(update, context):
         await _write(db, key, request)
         await db.commit()
         await query.answer('停止确认已反馈。')
-        if request.get('source_notice'):
+        withdrawn_card = await _mark_card_withdrawn(db, context.bot, bid, request, pair)
+        if withdrawn_card:
+            pass
+        elif request.get('source_notice'):
             try:
                 src_card = await _read(db, _key(bid, 'card', request['source'], request['original']))
                 media = src_card.get('notice_media') if isinstance(src_card, dict) else None
@@ -523,9 +526,13 @@ def _card_text(data: dict, arranged: bool = False, b_group: bool = False) -> str
         f"卡号：{data.get('卡号') or '—'}",
         f"开户行：{data.get('开户行') or '—'}",
         # B group sees the amount as 备注; a separate B remark (if any) stays on the same 备注 line.
-        (f"备注：{_b_remark(data)}" if b_group else f"金额：{data.get('金额') or '—'}"),
+        (f"备注：{WITHDRAWN_REMARK}" if data.get('withdrawn')
+         else f"备注：{_b_remark(data)}" if b_group else f"金额：{data.get('金额') or '—'}"),
     ]
     return '\n'.join(lines)
+
+
+WITHDRAWN_REMARK = '下卡🚫'
 
 
 def _b_remark(data: dict) -> str:
@@ -1317,6 +1324,11 @@ async def show_card_note(update, context):
         if not isinstance(card, dict):
             card = await _read(db, _key(bid, 'card', gid, original_id))
     data = (card or {}).get('data') or {}
+    if (card or {}).get('withdrawn') or data.get('withdrawn'):
+        summary = f"备注：{WITHDRAWN_REMARK}"
+        if data.get('姓名'):
+            summary = f"{data['姓名']}｜" + summary
+        return await query.answer(summary[:200], show_alert=True)
     summary = f"金额：{data.get('金额') or '—'}"
     if data.get('姓名'):
         summary = f"{data['姓名']}｜" + summary
@@ -1643,3 +1655,42 @@ async def relay_b_card_reply(update, context):
             return
         await _write(db, receipt, {'id': pair['id']})
         await db.commit()
+
+
+async def _mark_card_withdrawn(db, bot, bid, request, pair):
+    """After 下卡 confirmation, set the card remark to 下卡🚫 on both the A card and the B synced card."""
+    source, original, peer = request['source'], request['original'], request['peer']
+    a_gid, original_id = source, original
+    key = _key(bid, 'card', source, original)
+    card = await _read(db, key)
+    if not isinstance(card, dict):
+        mapped = await _read(db, _key(bid, 'msg', source, original))
+        if not mapped or mapped.get('peer') != peer:
+            return False
+        a_gid, original_id = peer, mapped.get('message')
+        key = _key(bid, 'card', a_gid, original_id)
+        card = await _read(db, key)
+        if not isinstance(card, dict):
+            return False
+    if not card.get('arranged'):
+        return False
+    b_gid = card.get('peer') or (peer if a_gid == source else source)
+    data = dict(card.get('data') or {})
+    data['withdrawn'] = True
+    card['data'] = data
+    card['withdrawn'] = True
+    await _write(db, key, card)
+    await db.commit()
+    pair_id = card.get('id') or pair['id']
+    if card.get('notice'):
+        await _edit_notice_full(
+            bot, a_gid, card['notice'], _card_text(data, arranged=True),
+            _card_keyboard(pair_id, original_id, arranged=True),
+            media=card.get('notice_media'))
+    if card.get('note'):
+        note_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+            '📝 备注', callback_data=f'yamcardnote:{pair_id}:{original_id}')]])
+        await _edit_notice_full(
+            bot, b_gid, card['note'], _card_text(data, arranged=True, b_group=True),
+            note_markup, media=card.get('note_media'))
+    return True

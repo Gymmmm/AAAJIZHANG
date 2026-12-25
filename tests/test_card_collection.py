@@ -1129,3 +1129,97 @@ class BReplyRelayTests(ClosedLoopTests):
 for _n in dir(CardCollectionTests) + dir(PhotoCardLayoutTests) + dir(ClosedLoopTests):
     if _n.startswith('test_'):
         setattr(BReplyRelayTests, _n, None)
+
+
+class WithdrawRemarkTests(BReplyRelayTests):
+    async def _arranged_card(self, document=False):
+        self.media_msg_setup()
+        await self.gen(document=document)
+        key, card = await self.card_record()
+        original_id = int(key.rsplit(':', 1)[1])
+        upd, q = self.cb(f"yamcardarr:{card['id']}:{original_id}", card['notice'])
+        await group_sync.arrange_card(upd, self.ctx)
+        _, card = await self.card_record()
+        return original_id, card
+
+    async def _request_and_confirm(self, original_id, card):
+        self.bot.send_message.reset_mock()
+        self.bot.send_message.return_value = NS(message_id=950)
+        upd, q = self.cb(f"yampausereq:{card['id']}:{original_id}", card['notice'])
+        await group_sync.request_pause_button(upd, self.ctx)
+        async with self.sessions() as db:
+            rows = (await db.scalars(select(SystemConfig).where(
+                SystemConfig.key.startswith('group_sync:900:pause:', autoescape=True)))).all()
+            import json
+            reqs = [(r.key.rsplit(':', 1)[1], json.loads(r.value)) for r in rows if r.value and json.loads(r.value)]
+        ident, req = [x for x in reqs if not x[1].get('confirmed')][-1]
+        upd, q = self.cb('yampause:' + ident, req['notice'], gid=-2)
+        q.edit_message_text = AsyncMock()
+        await group_sync.confirm_pause(upd, self.ctx)
+        return q
+
+    def _edits(self, mock):
+        return [c.kwargs for c in mock.call_args_list]
+
+    async def test_withdraw_confirm_updates_a_and_b_photo_cards(self):
+        original_id, card = await self._arranged_card()
+        self.bot.edit_message_caption = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        await self._request_and_confirm(original_id, card)
+        edits = self._edits(self.bot.edit_message_caption)
+        a = [e for e in edits if e['chat_id'] == -1 and e['message_id'] == card['notice']]
+        b = [e for e in edits if e['chat_id'] == -2 and e['message_id'] == card['note']]
+        self.assertTrue(a, edits)
+        self.assertTrue(b, edits)
+        self.assertIn('备注：下卡🚫', a[-1]['caption'])
+        self.assertNotIn('金额：', a[-1]['caption'])
+        self.assertTrue(a[-1]['caption'].startswith('姓名：张三'))
+        self.assertEqual([[x.text for x in r] for r in a[-1]['reply_markup'].inline_keyboard], [['✅已排', '⛔️撤卡']])
+        self.assertIn('备注：下卡🚫', b[-1]['caption'])
+        self.assertNotIn('5万内', b[-1]['caption'])
+        self.assertEqual(b[-1]['reply_markup'].inline_keyboard[0][0].text, '📝 备注')
+        _, stored = await self.card_record()
+        self.assertTrue(stored['withdrawn'])
+        # 📝 备注 popup reflects 下卡🚫
+        upd, q = self.cb(f"yamcardnote:{card['id']}:{original_id}", card['note'], gid=-2)
+        await group_sync.show_card_note(upd, self.ctx)
+        self.assertIn('备注：下卡🚫', q.answer.call_args.args[0])
+        self.assertNotIn('5万内', q.answer.call_args.args[0])
+
+    async def test_withdraw_confirm_document_card(self):
+        original_id, card = await self._arranged_card(document=True)
+        self.bot.edit_message_caption = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        await self._request_and_confirm(original_id, card)
+        edits = self._edits(self.bot.edit_message_caption)
+        self.assertTrue(any(e['chat_id'] == -2 and '备注：下卡🚫' in e['caption'] for e in edits), edits)
+        self.assertTrue(any(e['chat_id'] == -1 and '备注：下卡🚫' in e['caption'] for e in edits), edits)
+
+    async def test_withdraw_requested_from_b_side(self):
+        original_id, card = await self._arranged_card()
+        self.bot.send_message.reset_mock()
+        self.bot.send_message.return_value = NS(message_id=951)
+        m = self.msg(text='撤卡', reply=NS(message_id=card['note']))
+        await group_sync.request_pause(self.update(m, gid=-2), self.ctx)
+        async with self.sessions() as db:
+            rows = (await db.scalars(select(SystemConfig).where(
+                SystemConfig.key.startswith('group_sync:900:pause:', autoescape=True)))).all()
+            import json
+            reqs = [(r.key.rsplit(':', 1)[1], json.loads(r.value)) for r in rows if r.value and json.loads(r.value)]
+        ident, req = [x for x in reqs if not x[1].get('confirmed')][-1]
+        self.assertEqual(req['source'], -2)
+        self.bot.edit_message_caption = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        upd, q = self.cb('yampause:' + ident, req['notice'], gid=-1)
+        q.edit_message_text = AsyncMock()
+        await group_sync.confirm_pause(upd, self.ctx)
+        edits = self._edits(self.bot.edit_message_caption)
+        self.assertTrue(any(e['chat_id'] == -1 and e['message_id'] == card['notice']
+                            and '备注：下卡🚫' in e['caption'] for e in edits), edits)
+        self.assertTrue(any(e['chat_id'] == -2 and e['message_id'] == card['note']
+                            and '备注：下卡🚫' in e['caption'] for e in edits), edits)
+
+
+for _n in dir(CardCollectionTests):
+    if _n.startswith('test_'):
+        setattr(WithdrawRemarkTests, _n, None)
