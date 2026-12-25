@@ -1048,16 +1048,16 @@ class BReplyRelayTests(ClosedLoopTests):
 
     def _relays(self):
         return [c.kwargs for c in self.bot.send_message.call_args_list
-                if str(c.kwargs.get('text', '')).startswith('B群：')]
+                if str(c.kwargs.get('text', '')).startswith('🔔派单通知\n')]
 
     def test_relay_extraction(self):
         R = group_sync._relay_text
-        self.assertEqual(R('崔素芬 20000 现金 工商 山西 1946'), 'B群：山西 20000')
-        self.assertEqual(R('南京 2.5万'), 'B群：南京 2.5万')
-        self.assertEqual(R('襄阳市 10万'), 'B群：襄阳 10万')
-        self.assertEqual(R('山西省 金额2万'), 'B群：山西 2万')
-        self.assertEqual(R('已收 35000 现金 1946'), 'B群：35000')
-        self.assertEqual(R('3万内'), 'B群：3万内')
+        self.assertEqual(R('崔素芬 20000 现金 工商 山西 1946'), '🔔派单通知\n山西 20000')
+        self.assertEqual(R('南京 2.5万'), '🔔派单通知\n南京 2.5万')
+        self.assertEqual(R('襄阳市 10万'), '🔔派单通知\n襄阳 10万')
+        self.assertEqual(R('山西省 金额2万'), '🔔派单通知\n山西 2万')
+        self.assertEqual(R('已收 35000 现金 1946'), '🔔派单通知\n35000')
+        self.assertEqual(R('3万内'), '🔔派单通知\n3万内')
         for s in ('收到 谢谢', '山西 1946', '6222021234567890123', '100000', '13800138000', '2000'):
             self.assertIsNone(R(s), s)
         self.assertIsNone(group_sync._relay_region('吉林银行 20000'))
@@ -1070,11 +1070,11 @@ class BReplyRelayTests(ClosedLoopTests):
         relays = self._relays()
         self.assertEqual(len(relays), 1)
         self.assertEqual(relays[0]['chat_id'], -1)
-        self.assertEqual(relays[0]['text'], 'B群：山西 20000')
+        self.assertEqual(relays[0]['text'], '🔔派单通知\n山西 20000')
         self.assertEqual(relays[0]['reply_to_message_id'], card['notice'])
 
     async def test_b_reply_wan_with_region(self):
-        for text, want in (('南京 2.5万', 'B群：南京 2.5万'), ('襄阳市 10万', 'B群：襄阳 10万')):
+        for text, want in (('南京 2.5万', '🔔派单通知\n南京 2.5万'), ('襄阳市 10万', '🔔派单通知\n襄阳 10万')):
             original_id, card = await self._arranged()
             await self._b_reply(text, card['note'])
             self.assertEqual([r['text'] for r in self._relays()], [want])
@@ -1082,7 +1082,7 @@ class BReplyRelayTests(ClosedLoopTests):
     async def test_b_reply_amount_only(self):
         original_id, card = await self._arranged()
         await self._b_reply('已收 35000 现金 1946', card['note'])
-        self.assertEqual([r['text'] for r in self._relays()], ['B群：35000'])
+        self.assertEqual([r['text'] for r in self._relays()], ['🔔派单通知\n35000'])
 
     async def test_b_reply_without_amount_not_relayed(self):
         original_id, card = await self._arranged()

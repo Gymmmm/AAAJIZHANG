@@ -1615,7 +1615,7 @@ def _relay_text(text: str):
     if not amount:
         return None
     region = _relay_region(text)
-    return f'B群：{region} {amount}' if region else f'B群：{amount}'
+    return f'🔔派单通知\n{region} {amount}' if region else f'🔔派单通知\n{amount}'
 
 
 async def relay_b_card_reply(update, context):
