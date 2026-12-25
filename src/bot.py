@@ -58,8 +58,12 @@ class AccountingBot:
         await self.schedule_service.start()
         logger.info("Schedule service started")
 
+        # 恢复未完成的撤卡催办循环
+        await group_sync.recover_withdraw_reminders(application.bot)
+
     async def post_shutdown(self, application: Application):
         """应用关闭时的清理操作"""
+        group_sync.stop_withdraw_reminders()
         # 停止定时任务
         if self.schedule_service:
             await self.schedule_service.stop()
@@ -107,6 +111,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^同步$'), group_sync.sync_message))
         application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
         application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
+        application.add_handler(MessageHandler(filters.Regex(r'^\s*纠错\s*$'), group_sync.correct_card))
         application.add_handler(MessageHandler(filters.Regex(r'^排卡$'), group_sync.start_collect_card))
         application.add_handler(MessageHandler(filters.Regex(r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$'), group_sync.show_card_archive))
         application.add_handler(MessageHandler(filters.Regex(r'^(?:/当日排卡(?:@\w+)?|当日排卡)$'), group_sync.show_arranged_today))
@@ -115,6 +120,8 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.delete_archive_prompt, pattern=r'^yamcarddel:\d+:[0-9a-f]{10}$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_archive_delete, pattern=r'^yamcarddelok:\d+:[0-9a-f]{10}$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_archive_delete, pattern=r'^yamcarddelno:\d+:[0-9a-f]{10}$'))
+        application.add_handler(CallbackQueryHandler(group_sync.arrange_archive_now, pattern=r'^yamcardarrnow:\d+:[0-9a-f]{10}$'))
+        application.add_handler(CallbackQueryHandler(group_sync.edit_archive_prompt, pattern=r'^yamcardmod:\d+:[0-9a-f]{10}$'))
         application.add_handler(CallbackQueryHandler(group_sync.select_saved_identity, pattern=r'^yamcardsel:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.new_card_entry, pattern=r'^yamcardnew$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_saved_identity, pattern=r'^yamcardok:\d+$'))
@@ -137,6 +144,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.master_priority_cancel, pattern=r'^yamcardpriono:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.master_remark_edit, pattern=r'^yamcardrmk:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_withdrawn_noop, pattern=r'^yamcarddown$'))
+        application.add_handler(CallbackQueryHandler(group_sync.card_voided_noop, pattern=r'^yamcardvoid$'))
         # Card info collection after 排卡
         application.add_handler(MessageHandler(
             filters.ChatType.GROUPS & (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,

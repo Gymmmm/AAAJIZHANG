@@ -19,6 +19,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = create_async_engine('sqlite+aiosqlite:///:memory:')
         self.addAsyncCleanup(engine.dispose)
+        self.addCleanup(group_sync.stop_withdraw_reminders)
         async with engine.begin() as db:
             await db.run_sync(Base.metadata.create_all)
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -565,8 +566,8 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
     async def test_archive_delete_confirmation_cancel_and_confirm(self):
         await self.make_card()
         rows = await self._detail_delete_button()
-        self.assertEqual([[b.text for b in row] for row in rows], [['🗑 删除'], ['⬅️ 返回列表']])
-        del_cb = rows[0][0].callback_data
+        self.assertEqual([[b.text for b in row] for row in rows], [['💳 立即排卡', '✏️ 修改'], ['🗑 删除', '⬅️ 返回列表']])
+        del_cb = rows[1][0].callback_data
         self.assertLessEqual(len(del_cb.encode()), 64)
         upd, q = self.cb(del_cb)
         await group_sync.delete_archive_prompt(upd, self.ctx)
@@ -2054,3 +2055,309 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
 for _n in dir(CardCollectionTests):
     if _n.startswith('test_'):
         setattr(DailyCardInteractiveTests, _n, None)
+
+
+
+class YamV3Tests(DailyCardInteractiveTests):
+    """Comprehensive tests for Yam V3 workflow requirements."""
+
+    async def archive(self):
+        async with self.sessions() as db:
+            return await group_sync._load_archive(db, 900, -1)
+
+    async def make_card(self, card=CARD, amount='金额 10万内', photo='PH1'):
+        self.bot.send_photo = AsyncMock(return_value=NS(message_id=700 + self.seq))
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, card + '\n' + amount)
+        await self.call(group_sync.collect_card_info, None, photo=self.photo(photo))
+
+    async def _arrange_card_data(self, name, bank, card_num, branch, amount='5万内', photo='PH1'):
+        self.notices.clear()
+        self.bot.send_photo = AsyncMock(return_value=NS(message_id=900 + self.seq))
+        self.bot.send_message.return_value = NS(message_id=800 + self.seq)
+        lines = [f'姓名：{name}']
+        if bank:
+            lines.append(f'银行：{bank}')
+        lines += [f'卡号：{card_num}', f'开户行：{branch}', f'金额：{amount}']
+        text = '\n'.join(lines)
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, text)
+        await self.call(group_sync.collect_card_info, None, photo=self.photo(photo))
+        cards = await self.cards()
+        latest_k = max(cards.keys(), key=lambda k: int(k.rsplit(':', 1)[1]))
+        original_id = int(latest_k.rsplit(':', 1)[1])
+        card = cards[latest_k]
+        upd, _ = self.cb(f"yamcardarr:{card['id']}:{original_id}", card['notice'])
+        await group_sync.arrange_card(upd, self.ctx)
+        cards = await self.cards()
+        return original_id, cards[latest_k]
+
+    # 1. Deduplication by 姓名 + 银行
+    async def test_v3_dedupe_by_name_and_bank(self):
+        # Same person + TWO different banks -> BOTH kept in 当日排卡 and 卡资料
+        await self._arrange_card_data('张三', '工商银行', '6222021234567890001', '北京工商银行分行', '5万内', 'PH1')
+        await self._arrange_card_data('张三', '建设银行', '6217001234567890002', '上海建设银行分行', '8万内', 'PH2')
+        # Same person + SAME bank (with spaces, bank auto-extracted from 开户行) -> keeps ONLY latest
+        await self._arrange_card_data('张 三', '', '6222021234567890003', '工商银行广州支行', '12万内', 'PH3')
+        async with self.sessions() as db:
+            _, _, items = await group_sync._arranged_today(db, 900, -1)
+            arch = await group_sync._load_archive(db, 900, -1)
+        self.assertEqual(len(items), 2, items)
+        banks_day = {group_sync._card_bank(x['data']): x['data']['金额'] for x in items}
+        self.assertEqual(banks_day, {'建设银行': '8万内', '工商银行': '12万内'})
+        self.assertEqual(len(arch), 2, arch)
+        banks_arch = {group_sync._card_bank(x): x['金额'] for x in arch}
+        self.assertEqual(banks_arch, {'建设银行': '8万内', '工商银行': '12万内'})
+
+    # 2. 2-minute B-group withdrawal reminder loop + confirm from reminder + stop immediately
+    async def test_v3_withdraw_reminder_loop_and_confirm_from_reminder(self):
+        import asyncio
+        original_id, card = await self._arranged_card()
+        rem_seq = [970]
+
+        async def _send_msg(**kw):
+            rem_seq[0] += 1
+            return NS(message_id=rem_seq[0])
+
+        self.bot.send_message = AsyncMock(side_effect=_send_msg)
+        self.bot.edit_message_reply_markup = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        with patch.object(group_sync, 'WITHDRAW_REMIND_INTERVAL', 0.05):
+            upd, q = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
+            await group_sync.confirm_withdraw_card(upd, self.ctx)
+            # Wait for at least 1 reminder to fire
+            await asyncio.sleep(0.12)
+            reminders = [c.kwargs for c in self.bot.send_message.call_args_list
+                         if c.kwargs.get('chat_id') == -2 and '撤卡催办' in (c.kwargs.get('text') or '')]
+            self.assertGreaterEqual(len(reminders), 1, self.bot.send_message.call_args_list)
+            self.assertIn('第 1 次', reminders[0]['text'])
+            self.assertEqual(reminders[0]['reply_markup'].inline_keyboard[0][0].text, '✅ 确认撤卡')
+            # Confirm directly on the reminder message!
+            pauses = await self.rows('group_sync:900:pause:')
+            key, req = next(iter(pauses.items()))
+            ident = key.rsplit(':', 1)[1]
+            rem_msg_id = req['reminder_msg_ids'][0]
+            upd, q = self.cb('yampause:' + ident, rem_msg_id, gid=-2)
+            await group_sync.confirm_pause(upd, self.ctx)
+            count_after_confirm = len([c for c in self.bot.send_message.call_args_list
+                                       if c.kwargs.get('chat_id') == -2 and '撤卡催办' in (c.kwargs.get('text') or '')])
+            await asyncio.sleep(0.12)
+            count_later = len([c for c in self.bot.send_message.call_args_list
+                               if c.kwargs.get('chat_id') == -2 and '撤卡催办' in (c.kwargs.get('text') or '')])
+            self.assertEqual(count_after_confirm, count_later, 'Reminders must stop immediately after B confirms')
+            await self._assert_withdrawn_everywhere(card)
+            # Original B notice buttons should be cleared
+            cleared = [c.kwargs for c in self.bot.edit_message_reply_markup.call_args_list
+                       if c.kwargs.get('chat_id') == -2 and c.kwargs.get('message_id') == req['notice']
+                       and c.kwargs.get('reply_markup') is None]
+            self.assertTrue(cleared, self.bot.edit_message_reply_markup.call_args_list)
+
+    # 3. Restart recovery of unconfirmed pending withdrawals
+    async def test_v3_withdraw_reminder_restart_recovery(self):
+        import asyncio
+        import time
+        original_id, card = await self._arranged_card()
+        async with self.sessions() as db:
+            await group_sync._write(db, 'group_sync:900:pause:deadbeef0000000000000001', {
+                'pair': card['id'], 'pair_id': card['id'],
+                'source': -1, 'original': original_id,
+                'peer': -2, 'notice': 980, 'confirmed': False,
+                'a_chat_id': -1, 'a_msg_id': card['notice'],
+                'b_chat_id': -2, 'b_msg_id': card['note'],
+                'requested_at': time.time() - 300,
+                'last_reminded_at': time.time() - 200,
+                'remind_count': 1, 'reminder_msg_ids': [],
+                'pending_correction': False,
+            })
+            await db.commit()
+        self.bot.send_message = AsyncMock(return_value=NS(message_id=985))
+        with patch.object(group_sync, 'WITHDRAW_REMIND_INTERVAL', 0.05):
+            recovered = await group_sync.recover_withdraw_reminders(self.bot)
+            self.assertEqual(recovered, 1)
+            await asyncio.sleep(0.08)
+            reminders = [c.kwargs for c in self.bot.send_message.call_args_list
+                         if c.kwargs.get('chat_id') == -2 and '撤卡催办（第 2 次）' in (c.kwargs.get('text') or '')]
+            self.assertGreaterEqual(len(reminders), 1, self.bot.send_message.call_args_list)
+
+    # 4. 卡资料: 💳 立即排卡 & ✏️ 修改
+    async def test_v3_archive_arrange_now_and_edit(self):
+        await self.make_card()
+        # Open detail page
+        upd, q = self.cb('yamcardview:0', 5001)
+        await group_sync.view_card_archive(upd, self.ctx)
+        kb = q.edit_message_text.call_args.kwargs['reply_markup']
+        arr_cb = kb.inline_keyboard[0][0].callback_data
+        mod_cb = kb.inline_keyboard[0][1].callback_data
+        self.assertLessEqual(len(arr_cb.encode()), 64)
+        self.assertLessEqual(len(mod_cb.encode()), 64)
+
+        # Click 💳 立即排卡 -> shows confirmation with 确认排卡 / 修改金额
+        upd, q = self.cb(arr_cb, 5001)
+        await group_sync.arrange_archive_now(upd, self.ctx)
+        summary = q.edit_message_text.call_args.args[0]
+        self.assertIn('请确认排卡信息', summary)
+        ckb = q.edit_message_text.call_args.kwargs['reply_markup']
+        self.assertEqual([b.text for b in ckb.inline_keyboard[0]], ['确认排卡', '修改金额'])
+
+        # Click ✏️ 修改 -> sends ForceReply prompt; user replies with updated 开户行 + 金额
+        self.bot.send_message.reset_mock()
+        upd, q = self.cb(mod_cb, 5001)
+        await group_sync.edit_archive_prompt(upd, self.ctx)
+        prompt_kw = self.bot.send_message.call_args.kwargs
+        self.assertIn('正在修改', prompt_kw['text'])
+        self.assertTrue(getattr(prompt_kw['reply_markup'], 'selective', False))
+        self.notices.clear()
+        await self.call(group_sync.collect_card_info, '开户行：建设银行深圳支行\n金额：20万内')
+        self.assertIn('卡资料已更新', self.last())
+        self.assertIn('银行：建设银行', self.last())
+        self.assertIn('金额：20万内', self.last())
+        arch = await self.archive()
+        self.assertEqual(len(arch), 1, arch)  # old key tombstoned, no duplicate
+        self.assertEqual(arch[0]['银行'], '建设银行')
+        self.assertEqual(arch[0]['金额'], '20万内')
+
+        # Update ID photo via ✏️ 修改
+        token = group_sync._archive_token(arch[0])
+        upd, q = self.cb(f'yamcardmod:0:{token}', 5001)
+        await group_sync.edit_archive_prompt(upd, self.ctx)
+        self.notices.clear()
+        await self.call(group_sync.collect_card_info, None, photo=self.photo('PH_NEW'))
+        self.assertIn('卡资料已更新', self.last())
+        arch = await self.archive()
+        self.assertEqual(arch[0]['photo_file_id'], 'PH_NEW')
+
+    # 5. 纠错: unarranged card voids & re-enters
+    async def test_v3_correction_unarranged_voids_and_reenters(self):
+        self.bot.send_photo = AsyncMock(return_value=NS(message_id=701))
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, CARD + '\n金额：5万内')
+        await self.call(group_sync.collect_card_info, None, photo=self.photo())
+        cards = await self.cards()
+        k, card = next(iter(cards.items()))
+        oid = int(k.rsplit(':', 1)[1])
+        self.bot.edit_message_reply_markup = AsyncMock()
+        self.notices.clear()
+        await self.call(group_sync.correct_card, '纠错', reply=NS(message_id=card['notice']))
+        self.assertIn('已作废原卡', self.last())
+        # Master card markup updated to [🚫 已作废] without editing 4-line body
+        mk = self.bot.edit_message_reply_markup.call_args.kwargs['reply_markup']
+        self.assertEqual(mk.inline_keyboard[0][0].text, '🚫 已作废')
+        self.assertEqual(mk.inline_keyboard[0][0].callback_data, 'yamcardvoid')
+        # Clicking 🚫 已作废 answers 该卡已作废
+        upd, q = self.cb('yamcardvoid', card['notice'])
+        await group_sync.card_voided_noop(upd, self.ctx)
+        self.assertEqual(q.answer.call_args.args[0], '该卡已作废')
+        # Clicking 💳排卡 or 📑仅录入 on voided card is rejected
+        upd, q = self.cb(f"yamcardarr:{card['id']}:{oid}", card['notice'])
+        await group_sync.arrange_card(upd, self.ctx)
+        self.assertIn('已作废', q.answer.call_args.args[0])
+        upd, q = self.cb(f"yamcardonly:{card['id']}:{oid}", card['notice'])
+        await group_sync.record_card_only(upd, self.ctx)
+        self.assertIn('已作废', q.answer.call_args.args[0])
+        # Fresh collection session is open
+        p = await self.pending()
+        self.assertIsNotNone(p)
+        self.assertEqual(p['data'], {})
+
+    # 6. 纠错: arranged card initiates withdrawal loop + pending_correction, auto-reenters after B confirms
+    async def test_v3_correction_arranged_waits_for_b_then_reenters(self):
+        original_id, card = await self._arranged_card()
+        self.bot.send_message = AsyncMock(return_value=NS(message_id=990))
+        self.bot.edit_message_reply_markup = AsyncMock()
+        self.notices.clear()
+        await self.call(group_sync.correct_card, '纠错', reply=NS(message_id=card['notice']))
+        self.assertIn('等待 B 群确认下卡后自动进入纠错重录', self.last())
+        # Still active before B confirms
+        await self._assert_still_active(card)
+        b_notices = self._b_notices()
+        self.assertEqual(len(b_notices), 1, b_notices)
+        pauses = await self.rows('group_sync:900:pause:')
+        req = next(iter(pauses.values()))
+        self.assertTrue(req.get('pending_correction'))
+        # B confirms -> marks withdrawn AND auto-opens fresh collection in A
+        self.bot.send_message.reset_mock()
+        self.bot.edit_message_reply_markup = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        await self._b_confirm_pending()
+        await self._assert_withdrawn_everywhere(card)
+        a_msgs = [c.kwargs.get('text') for c in self.bot.send_message.call_args_list if c.kwargs.get('chat_id') == -1]
+        self.assertTrue(any('纠错重录' in (m or '') for m in a_msgs), a_msgs)
+        p = await self.pending()
+        self.assertIsNotNone(p)
+        self.assertEqual(p['data'], {})
+        # B-group 纠错 is blocked
+        m = self.msg(text='纠错', reply=NS(message_id=card['note']))
+        await group_sync.correct_card(self.update(m, gid=-5126602361), self.ctx)
+        self.assertEqual(self.last(), '仅限 A 群操作')
+
+    # 7. 当日排卡 displays ⏳撤卡待确认 while withdrawal is pending and clears to 🚫 已下卡 after B confirms
+    async def test_v3_day_list_shows_pending_withdraw_and_clears_on_confirm(self):
+        original_id, card = await self._arranged_card()
+        self.bot.send_message = AsyncMock(return_value=NS(message_id=991))
+        upd, q = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
+        await group_sync.confirm_withdraw_card(upd, self.ctx)
+        self.notices.clear()
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        self.assertIn('⏳撤卡待确认', self.last())
+        self.assertNotIn('🚫 已下卡', self.last())
+        await self._assert_still_active(card)
+        # B confirms -> 当日排卡 shows 🚫 已下卡 instead of ⏳撤卡待确认
+        await self._b_confirm_pending()
+        self.notices.clear()
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        self.assertNotIn('⏳撤卡待确认', self.last())
+        self.assertIn('🚫 已下卡', self.last())
+
+
+
+    # 8. Active arranged card CANNOT be modified in 卡资料; allowed only after B confirms withdrawal; never edits card body
+    async def test_v3_arranged_card_cannot_be_modified_and_body_never_edited(self):
+        original_id, card = await self._arranged_card()
+        arch = await self.archive()
+        token = group_sync._archive_token(arch[0])
+        self.bot.send_message.reset_mock()
+        self.bot.edit_message_text = AsyncMock()
+        self.bot.edit_message_caption = AsyncMock()
+        # Clicking ✏️ 修改 while arranged & active is blocked
+        upd, q = self.cb(f'yamcardmod:0:{token}', 5001)
+        await group_sync.edit_archive_prompt(upd, self.ctx)
+        self.assertIn('已排出去，不可直接修改', q.answer.call_args.args[0])
+        self.assertTrue(q.answer.call_args.kwargs.get('show_alert'))
+        self.assertFalse(self.bot.send_message.called)
+        # Non-correction operations (优先 / 改额 / 撤卡 / B确认) never edit A or B card text/caption
+        upd, _ = self.cb(f"yamcardpriook:{card['id']}:{original_id}", card['notice'])
+        await group_sync.master_priority_confirm(upd, self.ctx)
+        upd, _ = self.cb(f"yamcardrmk:{card['id']}:{original_id}", card['notice'])
+        await group_sync.master_remark_edit(upd, self.ctx)
+        await self.call(group_sync.collect_card_info, '8万内')
+        self.bot.send_message = AsyncMock(return_value=NS(message_id=995))
+        upd, _ = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
+        await group_sync.confirm_withdraw_card(upd, self.ctx)
+        # Still blocked while withdrawal is pending (not yet confirmed by B)
+        upd, q = self.cb(f'yamcardmod:0:{token}', 5001)
+        await group_sync.edit_archive_prompt(upd, self.ctx)
+        self.assertIn('已排出去，不可直接修改', q.answer.call_args.args[0])
+        # B confirms withdrawal
+        await self._b_confirm_pending()
+        # Verify NO edit_message_text or edit_message_caption ever targeted A or B card messages
+        card_msg_ids = {card['notice'], card['note']}
+        for call in self.bot.edit_message_text.call_args_list + self.bot.edit_message_caption.call_args_list:
+            self.assertNotIn(call.kwargs.get('message_id'), card_msg_ids, call)
+        # Now that the card is confirmed withdrawn, ✏️ 修改 in 卡资料 IS allowed (and still never edits issued cards)
+        self.bot.send_message.reset_mock()
+        self.bot.edit_message_text.reset_mock()
+        self.bot.edit_message_caption.reset_mock()
+        upd, q = self.cb(f'yamcardmod:0:{token}', 5001)
+        await group_sync.edit_archive_prompt(upd, self.ctx)
+        self.assertTrue(self.bot.send_message.called)
+        self.notices.clear()
+        await self.call(group_sync.collect_card_info, '金额：15万内')
+        self.assertIn('卡资料已更新', self.last())
+        self.assertEqual((await self.archive())[0]['金额'], '15万内')
+        for call in self.bot.edit_message_text.call_args_list + self.bot.edit_message_caption.call_args_list:
+            self.assertNotIn(call.kwargs.get('message_id'), card_msg_ids, call)
+
+
+for _n in dir(DailyCardInteractiveTests):
+    if _n.startswith('test_') and not _n.startswith('test_v3_'):
+        setattr(YamV3Tests, _n, None)

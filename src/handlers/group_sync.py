@@ -1,5 +1,7 @@
 """Explicit, opt-in cross-group message/reply linking. No message deletion or ledger writes."""
+import asyncio
 import json
+import logging
 import re
 import secrets
 import time
@@ -10,9 +12,13 @@ from telegram.error import TelegramError
 from ..models import SystemConfig, get_db
 from .operator import require_manager, is_operator
 
+logger = logging.getLogger(__name__)
+
 PAIR_TTL = 600
 CARD_PENDING_TTL = 1800  # 30 minutes; refreshed on every partial submission
 CARD_PENDING_GRACE = 24 * 3600  # expired collections can still be continued within 24h
+WITHDRAW_REMIND_INTERVAL = 120  # seconds between B-group withdrawal reminders
+_REMINDER_TASKS = {}  # (bot_id, pause_ident) -> asyncio.Task
 
 
 def _key(bot, kind, *parts):
@@ -208,7 +214,122 @@ async def _send_pause(context, gid, original_id, expected_pair=None, source_noti
         return '🛑 暂停通知已发送，等待确认；原消息未删除。', True
 
 
-async def _send_pause_request(context, gid, original_id, expected_pair=None, source_notice=None):
+def _cancel_withdraw_reminder(bid, ident):
+    """Cancel an active B-group withdrawal reminder task, if any."""
+    task = _REMINDER_TASKS.pop((bid, ident), None)
+    if task and not task.done():
+        task.cancel()
+
+
+def stop_withdraw_reminders():
+    """Cancel all active withdrawal reminder tasks (used on shutdown/test teardown)."""
+    for task in list(_REMINDER_TASKS.values()):
+        if task and not task.done():
+            task.cancel()
+    _REMINDER_TASKS.clear()
+
+
+async def _send_one_withdraw_reminder(bot, bid, ident) -> bool:
+    """Send one B-group reminder for an unconfirmed withdrawal. Returns True to keep looping."""
+    async with asynccontextmanager(get_db)() as db:
+        key = _key(bid, 'pause', ident)
+        req = await _read(db, key)
+        if not isinstance(req, dict) or req.get('confirmed'):
+            return False
+        pair = await _active_pair(db, bid, req.get('peer'))
+        if not pair or pair.get('id') != req.get('pair'):
+            return False
+        count = int(req.get('remind_count') or 0) + 1
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认撤卡', callback_data='yampause:' + ident)]])
+        reply_to = req.get('b_msg_id') or req.get('notice')
+        try:
+            sent = await bot.send_message(
+                chat_id=req['peer'],
+                text=f'⏰ 撤卡催办（第 {count} 次）：请确认下卡',
+                reply_to_message_id=reply_to,
+                allow_sending_without_reply=True,
+                reply_markup=keyboard,
+            )
+        except TelegramError:
+            return True
+        req['remind_count'] = count
+        req['last_reminded_at'] = time.time()
+        msg_ids = list(req.get('reminder_msg_ids') or [])
+        if sent is not None and getattr(sent, 'message_id', None):
+            msg_ids.append(sent.message_id)
+        req['reminder_msg_ids'] = msg_ids[-50:]
+        await _write(db, key, req)
+        await db.commit()
+        return True
+
+
+def _schedule_withdraw_reminder(bot, bid, ident, delay=None):
+    """Ensure a single 2-minute B-group reminder loop is running for (bid, ident)."""
+    task_key = (bid, ident)
+    existing = _REMINDER_TASKS.get(task_key)
+    if existing and not existing.done():
+        return existing
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+    async def _runner():
+        wait = WITHDRAW_REMIND_INTERVAL if delay is None else max(0.0, float(delay))
+        try:
+            while True:
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                keep = await _send_one_withdraw_reminder(bot, bid, ident)
+                if not keep:
+                    break
+                wait = WITHDRAW_REMIND_INTERVAL
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning('Withdraw reminder loop error (%s): %s', ident, type(exc).__name__)
+        finally:
+            if _REMINDER_TASKS.get(task_key) is asyncio.current_task():
+                _REMINDER_TASKS.pop(task_key, None)
+
+    task = loop.create_task(_runner())
+    _REMINDER_TASKS[task_key] = task
+    return task
+
+
+async def recover_withdraw_reminders(bot) -> int:
+    """Reload all unconfirmed pending withdrawals from SQLite and resume 2-min B-group reminders."""
+    bid = getattr(bot, 'id', None)
+    if not bid:
+        return 0
+    prefix = _key(bid, 'pause') + ':'
+    recovered = 0
+    now = time.time()
+    async with asynccontextmanager(get_db)() as db:
+        rows = (await db.scalars(select(SystemConfig).where(
+            SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+        for row in rows:
+            try:
+                req = json.loads(row.value) if row.value else None
+            except ValueError:
+                continue
+            if not isinstance(req, dict) or req.get('confirmed'):
+                continue
+            pair = await _active_pair(db, bid, req.get('peer'))
+            if not pair or pair.get('id') != req.get('pair'):
+                continue
+            ident = row.key.rsplit(':', 1)[1]
+            last = req.get('last_reminded_at') or req.get('requested_at') or 0
+            elapsed = max(0.0, now - float(last)) if last else WITHDRAW_REMIND_INTERVAL
+            delay = max(0.0, WITHDRAW_REMIND_INTERVAL - elapsed)
+            _schedule_withdraw_reminder(bot, bid, ident, delay=delay)
+            recovered += 1
+    logger.info('Recovered %d pending withdrawal reminder(s)', recovered)
+    return recovered
+
+
+async def _send_pause_request(context, gid, original_id, expected_pair=None, source_notice=None,
+                              pending_correction=False, correction_uid=None, notify_a=True):
     """Send the withdrawal confirmation notice to the peer group (deduplicated).
 
     Returns (status_text, sent, state) where state is 'sent', 'pending', 'confirmed' or 'failed'.
@@ -224,10 +345,18 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
         index = _key(bid, 'pause_source', pair['id'], gid, original_id)
         previous = await _read(db, index)
         if previous:
-            old = await _read(db, _key(bid, 'pause', previous))
+            old_key = _key(bid, 'pause', previous)
+            old = await _read(db, old_key)
             if old:
                 if old.get('confirmed'):
                     return '该卡已确认下卡。', True, 'confirmed'
+                if pending_correction and not old.get('pending_correction'):
+                    old['pending_correction'] = True
+                    if correction_uid:
+                        old['correction_uid'] = correction_uid
+                    await _write(db, old_key, old)
+                    await db.commit()
+                _schedule_withdraw_reminder(context.bot, bid, previous)
                 return '撤卡通知已发送，等待对方群确认下卡。', True, 'pending'
         ident = secrets.token_hex(12)
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认撤卡', callback_data='yampause:' + ident)]])
@@ -238,27 +367,39 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
                 reply_markup=keyboard)
         except TelegramError:
             return '撤卡通知未送达，请人工联系确认。', False, 'failed'
-        await _write(db, _key(bid, 'pause', ident), {
-            'pair': pair['id'], 'source': gid, 'original': original_id,
-            'peer': pair['peer'], 'notice': notice.message_id, 'confirmed': False,
-            'source_notice': source_notice})
-        await _write(db, index, ident)
-        await db.commit()
-        # Tell the requesting A group under its master card (card body untouched).
         card = await _read(db, _key(bid, 'card', gid, original_id))
         reply_to = card.get('notice') if isinstance(card, dict) and card.get('notice') else original_id
-        try:
-            a_notice = await context.bot.send_message(
-                chat_id=gid, text=WITHDRAW_SENT_TEXT,
-                reply_to_message_id=reply_to, allow_sending_without_reply=True)
-            if a_notice is not None and getattr(a_notice, 'message_id', None):
-                req = await _read(db, _key(bid, 'pause', ident))
-                if isinstance(req, dict):
-                    req['a_notice'] = a_notice.message_id
-                    await _write(db, _key(bid, 'pause', ident), req)
-                    await db.commit()
-        except TelegramError:
-            pass
+        now = time.time()
+        await _write(db, _key(bid, 'pause', ident), {
+            'pair': pair['id'], 'pair_id': pair['id'],
+            'source': gid, 'original': original_id,
+            'peer': pair['peer'], 'notice': notice.message_id, 'confirmed': False,
+            'source_notice': source_notice,
+            'a_chat_id': gid, 'a_msg_id': reply_to,
+            'b_chat_id': pair['peer'], 'b_msg_id': mapped['message'],
+            'requested_at': now, 'last_reminded_at': now,
+            'remind_count': 0, 'reminder_msg_ids': [],
+            'pending_correction': bool(pending_correction),
+            'correction_uid': correction_uid,
+        })
+        await _write(db, index, ident)
+        await db.commit()
+        if notify_a:
+            # Tell the requesting A group under its master card (card body untouched).
+            try:
+                a_notice = await context.bot.send_message(
+                    chat_id=gid, text=WITHDRAW_SENT_TEXT,
+                    reply_to_message_id=reply_to, allow_sending_without_reply=True)
+                if a_notice is not None and getattr(a_notice, 'message_id', None):
+                    req = await _read(db, _key(bid, 'pause', ident))
+                    if isinstance(req, dict):
+                        req['a_notice'] = a_notice.message_id
+                        await _write(db, _key(bid, 'pause', ident), req)
+                        await db.commit()
+            except TelegramError:
+                pass
+        await _refresh_day_lists(context.bot, db, bid, gid)
+        _schedule_withdraw_reminder(context.bot, bid, ident)
         return WITHDRAW_SENT_TEXT, True, 'sent'
 
 
@@ -324,11 +465,13 @@ async def confirm_pause(update, context):
         key = _key(bid, 'pause', ident)
         request = await _read(db, key)
         pair = await _active_pair(db, bid, gid)
+        valid_msgs = {request.get('notice')} | set(request.get('reminder_msg_ids') or []) if isinstance(request, dict) else set()
         if (not request or not pair or request['peer'] != gid
-                or request['notice'] != query.message.message_id
+                or query.message.message_id not in valid_msgs
                 or request['pair'] != pair['id'] or request['source'] != pair['peer']):
             return await query.answer('暂停通知已失效或不属于本群。', show_alert=True)
         if request['confirmed']:
+            _cancel_withdraw_reminder(bid, ident)
             return await query.answer('已记录确认。')
         try:
             member = await context.bot.get_chat_member(gid, uid)
@@ -337,9 +480,13 @@ async def confirm_pause(update, context):
         if member.status not in ('member', 'administrator', 'creator') and not (
                 member.status == 'restricted' and getattr(member, 'is_member', False)):
             return await query.answer('仅限本群成员确认。', show_alert=True)
-        feedback = '✅ 已收到停止确认。可以下卡'
+        pending_correction = bool(request.get('pending_correction'))
+        feedback = (
+            '✅ 已收到停止确认。可以下卡，请重新发送卡信息、身份证照片和金额完成纠错重录。'
+            if pending_correction else '✅ 已收到停止确认。可以下卡'
+        )
         edited = False
-        if request.get('a_notice'):
+        if request.get('a_notice') and not pending_correction:
             try:
                 await context.bot.edit_message_text(
                     chat_id=request['source'], message_id=request['a_notice'], text=feedback)
@@ -354,12 +501,18 @@ async def confirm_pause(update, context):
             try:
                 await context.bot.send_message(
                     chat_id=request['source'], text=feedback,
-                    reply_to_message_id=reply_to, allow_sending_without_reply=False)
+                    reply_to_message_id=reply_to, allow_sending_without_reply=pending_correction)
             except TelegramError:
                 return await query.answer('反馈未送达，请人工联系或重试。', show_alert=True)
+        _cancel_withdraw_reminder(bid, ident)
         request['confirmed'] = True
         request['confirmed_by'] = uid
         await _write(db, key, request)
+        if pending_correction:
+            corr_uid = request.get('correction_uid') or uid
+            await _write(db, _key(bid, 'card_pending', request['source'], corr_uid), {
+                'pair': request['pair'], 'expires': time.time() + CARD_PENDING_TTL,
+                'data': {}, 'has_photo': False, 'amount': None})
         await db.commit()
         await query.answer('停止确认已反馈。')
         withdrawn_card = await _mark_card_withdrawn(db, context.bot, bid, request, pair)
@@ -378,6 +531,9 @@ async def confirm_pause(update, context):
             await query.edit_message_text('✅ 已记录停止确认，并反馈请求方。')
         except TelegramError:
             pass
+        for mid in valid_msgs:
+            if mid and mid != query.message.message_id:
+                await _set_markup_by_id(context.bot, gid, mid, None)
 
 
 # ---------- Card issuance: 发「排卡」开始收录 ----------
@@ -624,6 +780,7 @@ def _b_note_keyboard(pair_id, original_id, data, withdrawn=False):
 
 
 WITHDRAWN_REMARK = '🚫 已下卡'
+VOIDED_REMARK = '🚫 已作废'
 WITHDRAW_SENT_TEXT = '🛑 撤卡通知已发送，等待确认；原消息未删除。'
 
 
@@ -688,6 +845,10 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=Non
             InlineKeyboardButton('⛔️撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
         ],
     ])
+
+
+def _voided_card_keyboard():
+    return InlineKeyboardMarkup([[InlineKeyboardButton(VOIDED_REMARK, callback_data='yamcardvoid')]])
 
 
 def _withdraw_confirm_keyboard(pair_id, msg_id):
@@ -882,10 +1043,22 @@ def _archive_key(bid, gid):
     return _key(bid, 'card_archive', gid)
 
 
+def _name_bank_key(data) -> str:
+    """Normalized (姓名, 银行) deduplication key (auto-extracting 银行 from 开户行)."""
+    data = data or {}
+    name = re.sub(r'\s+', '', str(data.get('姓名') or ''))
+    bank = re.sub(r'\s+', '', str(_card_bank(data) or ''))
+    if name and bank:
+        return f'{name}|{bank}'
+    if name:
+        return name
+    if bank:
+        return f'|{bank}'
+    return ''
+
+
 def _identity_id(data) -> str:
-    card = _digits((data or {}).get('卡号'))
-    name = _norm_name((data or {}).get('姓名'))
-    return card or name
+    return _name_bank_key(data) or _digits((data or {}).get('卡号'))
 
 
 async def _load_archive(db, bid, gid):
@@ -981,8 +1154,14 @@ def _archive_list_text(items) -> str:
 def _archive_detail_keyboard(index, item):
     token = _archive_token(item)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton('🗑 删除', callback_data=f'yamcarddel:{index}:{token}')],
-        [InlineKeyboardButton('⬅️ 返回列表', callback_data='yamcardlist')],
+        [
+            InlineKeyboardButton('💳 立即排卡', callback_data=f'yamcardarrnow:{index}:{token}'),
+            InlineKeyboardButton('✏️ 修改', callback_data=f'yamcardmod:{index}:{token}'),
+        ],
+        [
+            InlineKeyboardButton('🗑 删除', callback_data=f'yamcarddel:{index}:{token}'),
+            InlineKeyboardButton('⬅️ 返回列表', callback_data='yamcardlist'),
+        ],
     ])
 
 
@@ -1164,6 +1343,176 @@ async def confirm_archive_delete(update, context):
         f'已删除「{_identity_label(removed)}」的卡资料。\n\n' + _archive_list_text(remaining),
         _archive_list_keyboard(remaining))
     await query.answer('已删除。')
+
+
+def _archive_edit_key(bid, gid, uid):
+    return _key(bid, 'archive_edit', gid, uid)
+
+
+ARRANGED_EDIT_BLOCKED_TEXT = (
+    '该卡已排出去，不可直接修改；如需更改请回复原卡发送「纠错」或先完成撤卡确认后再重录。'
+)
+
+
+async def _has_active_arranged_card(db, bid, gid, item) -> bool:
+    """True if this profile (by 姓名+银行 or 卡号) currently has an arranged card not yet confirmed withdrawn."""
+    target_ident = _identity_id(item)
+    target_digits = _digits((item or {}).get('卡号'))
+    if not target_ident and not target_digits:
+        return False
+    confirmed = set()
+    pauses = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
+    for row in pauses:
+        try:
+            req = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if isinstance(req, dict) and req.get('confirmed'):
+            if req.get('source') == gid:
+                confirmed.add(req.get('original'))
+            elif req.get('peer') == gid:
+                mapped = await _read(db, _key(bid, 'msg', req.get('source'), req.get('original')))
+                if isinstance(mapped, dict):
+                    confirmed.add(mapped.get('message'))
+    prefix = _key(bid, 'card', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    for row in rows:
+        try:
+            card = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(card, dict) or not card.get('arranged'):
+            continue
+        try:
+            original_id = int(row.key.rsplit(':', 1)[1])
+        except ValueError:
+            continue
+        if _is_withdrawn(card) or original_id in confirmed:
+            continue
+        cdata = card.get('data') or {}
+        same_ident = bool(target_ident and _identity_id(cdata) == target_ident)
+        same_num = bool(target_digits and _digits(cdata.get('卡号')) == target_digits)
+        if same_ident or same_num:
+            return True
+    return False
+
+
+async def arrange_archive_now(update, context):
+    """💳 立即排卡 on a 卡资料 detail page: jump into saved-card arrange confirmation."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _archive_callback_item(update, context, db)
+        if not got:
+            return
+        gid, bid, items, index = got
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await query.answer('双群同步未开启，无法排卡。', show_alert=True)
+    await _edit_query_text(query, _identity_summary_text(items[index]), _confirm_keyboard(index))
+    await query.answer()
+
+
+async def edit_archive_prompt(update, context):
+    """✏️ 修改 on a 卡资料 detail page: start a ForceReply edit session."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _archive_callback_item(update, context, db)
+        if not got:
+            return
+        gid, bid, items, index = got
+        uid = update.effective_user.id
+        item = items[index]
+        if await _has_active_arranged_card(db, bid, gid, item):
+            return await query.answer(ARRANGED_EDIT_BLOCKED_TEXT, show_alert=True)
+        await _write(db, _archive_edit_key(bid, gid, uid), {
+            'ident': _identity_id(item),
+            'token': _archive_token(item),
+            'msg_id': query.message.message_id if query.message else None,
+            'expires': time.time() + CARD_PENDING_TTL,
+        })
+        await db.commit()
+    try:
+        await context.bot.send_message(
+            chat_id=gid,
+            text=(f'正在修改「{_identity_label(item)}」的卡资料。\n'
+                  '请直接回复要更新的内容（可发部分或全部：姓名 / 银行 / 卡号 / 开户行、身份证照片，或金额如 10万内）。\n'
+                  '30 分钟内有效。'),
+            reply_to_message_id=query.message.message_id if query.message else None,
+            allow_sending_without_reply=True,
+            reply_markup=ForceReply(selective=True),
+        )
+    except TelegramError:
+        pass
+    await query.answer('请发送要修改的内容。')
+
+
+async def _apply_archive_edit(db, context, msg, bid, gid, uid, edit_key, edit) -> bool:
+    """Apply updated fields, photo, or amount to a saved 卡资料 profile."""
+    text = msg.text or msg.caption or ''
+    fields = _parse_card_fields(text)
+    media = _media_of(msg)
+    amount = _parse_amount(text) or _parse_remark_amount(text)
+    if not fields and not media and not amount:
+        return False
+    items = await _load_archive(db, bid, gid)
+    target_ident = edit.get('ident')
+    target_token = edit.get('token')
+    old = next((x for x in items if _identity_id(x) == target_ident), None)
+    if old is None and target_token:
+        old = next((x for x in items if _archive_token(x) == target_token), None)
+    if old is None:
+        await _write(db, edit_key, None)
+        await db.commit()
+        await msg.reply_text('该卡资料已不存在，请重新打开「卡资料」。')
+        return True
+    if await _has_active_arranged_card(db, bid, gid, old):
+        await _write(db, edit_key, None)
+        await db.commit()
+        await msg.reply_text(ARRANGED_EDIT_BLOCKED_TEXT)
+        return True
+    updated = dict(old)
+    for k in ('姓名', '银行', '卡号', '开户行'):
+        if fields.get(k):
+            updated[k] = fields[k]
+    if fields.get('开户行') and not fields.get('银行'):
+        extracted = _bank_from_branch(updated.get('开户行'))
+        if extracted:
+            updated['银行'] = extracted
+    elif not updated.get('银行'):
+        updated['银行'] = _bank_from_branch(updated.get('开户行'))
+    if amount:
+        updated['金额'] = amount
+    if media:
+        updated['photo_file_id'] = media['file_id']
+        updated['photo_type'] = media.get('type') or 'photo'
+    updated['ts'] = time.time()
+    old_ident = _identity_id(old)
+    new_ident = _identity_id(updated)
+    stored = await _read(db, _archive_key(bid, gid))
+    stored = [x for x in stored if isinstance(x, dict)] if isinstance(stored, list) else []
+    stored = [x for x in stored if _identity_id(x) not in (old_ident, new_ident)]
+    stored.insert(0, updated)
+    await _write(db, _archive_key(bid, gid), stored[:200])
+    deleted = await _read(db, _archive_deleted_key(bid, gid))
+    deleted = list(deleted) if isinstance(deleted, list) else []
+    if old_ident and old_ident != new_ident and old_ident not in deleted:
+        deleted.append(old_ident)
+    if new_ident and new_ident in deleted:
+        deleted = [d for d in deleted if d != new_ident]
+    await _write(db, _archive_deleted_key(bid, gid), deleted[-500:])
+    if updated.get('photo_file_id'):
+        await _save_id_photo(db, bid, updated, updated['photo_file_id'], updated.get('photo_type'))
+    await _write(db, edit_key, None)
+    await db.commit()
+    await msg.reply_text('✅ 卡资料已更新：\n\n' + _identity_detail_text(updated),
+                         reply_markup=_archive_detail_keyboard(0, updated))
+    return True
 
 
 def _saved_identity_keyboard(items):
@@ -1415,7 +1764,7 @@ async def collect_card_info(update, context):
         return
     msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
     text = msg.text or msg.caption or ''
-    if text.strip() in ('排卡', '撤卡', '同步', '删卡'):
+    if text.strip() in ('排卡', '撤卡', '同步', '删卡', '纠错'):
         return
     if msg.reply_to_message:
         await relay_b_card_reply(update, context)
@@ -1431,6 +1780,11 @@ async def collect_card_info(update, context):
         day_edit = await _read(db, day_key)
         if isinstance(day_edit, dict) and day_edit.get('expires', 0) >= time.time():
             if await _apply_day_remark(db, context, msg, bid, gid, uid, day_key, day_edit):
+                return
+        arch_edit_key = _archive_edit_key(bid, gid, uid)
+        arch_edit = await _read(db, arch_edit_key)
+        if isinstance(arch_edit, dict) and arch_edit.get('expires', 0) >= time.time():
+            if await _apply_archive_edit(db, context, msg, bid, gid, uid, arch_edit_key, arch_edit):
                 return
         own_key = _key(bid, 'card_pending', gid, uid)
         pending_key, pending = own_key, await _read(db, own_key)
@@ -1492,6 +1846,8 @@ async def arrange_card(update, context):
             return await query.answer('卡片关联失效。', show_alert=True)
         if card.get('arranged'):
             return await query.answer('已排。')
+        if card.get('voided'):
+            return await query.answer('该卡已作废。', show_alert=True)
         if card.get('cancelled'):
             return await query.answer('已取消排卡。', show_alert=True)
         if card.get('record_only'):
@@ -1709,6 +2065,8 @@ async def edit_card_amount(update, context):
             return await query.answer('已排，不能修改金额。', show_alert=True)
         if card.get('record_only'):
             return await query.answer('已录入，不能修改金额。', show_alert=True)
+        if card.get('voided'):
+            return await query.answer('该卡已作废。', show_alert=True)
         if card.get('cancelled'):
             return await query.answer('已取消排卡。', show_alert=True)
         await _write(db, _amt_edit_key(bid, gid, uid), {
@@ -1750,6 +2108,8 @@ async def record_card_only(update, context):
             return await query.answer('卡片关联失效。', show_alert=True)
         if card.get('arranged'):
             return await query.answer('已排。', show_alert=True)
+        if card.get('voided'):
+            return await query.answer('该卡已作废。', show_alert=True)
         data = dict(card.get('data') or {})
         if not data.get('银行'):
             data['银行'] = _bank_from_branch(data.get('开户行'))
@@ -2007,8 +2367,9 @@ async def _arranged_today(db, bid, gid, now=None):
     prefix = _key(bid, 'card', gid) + ':'
     rows = (await db.scalars(select(SystemConfig).where(
         SystemConfig.key.startswith(prefix, autoescape=True)))).all()
-    # Confirmed withdrawals (also covers cards withdrawn before the withdrawn flag existed).
+    # Confirmed and pending withdrawals (also covers cards withdrawn before the withdrawn flag existed).
     confirmed = set()
+    pending_wd = set()
     pauses = (await db.scalars(select(SystemConfig).where(
         SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
     for row in pauses:
@@ -2016,14 +2377,15 @@ async def _arranged_today(db, bid, gid, now=None):
             req = json.loads(row.value) if row.value else None
         except ValueError:
             continue
-        if not isinstance(req, dict) or not req.get('confirmed'):
+        if not isinstance(req, dict):
             continue
+        target_set = confirmed if req.get('confirmed') else pending_wd
         if req.get('source') == gid:
-            confirmed.add(req.get('original'))
+            target_set.add(req.get('original'))
         elif req.get('peer') == gid:
             mapped = await _read(db, _key(bid, 'msg', req.get('source'), req.get('original')))
             if isinstance(mapped, dict):
-                confirmed.add(mapped.get('message'))
+                target_set.add(mapped.get('message'))
     items = []
     for row in rows:
         try:
@@ -2046,17 +2408,17 @@ async def _arranged_today(db, bid, gid, now=None):
         withdrawn = bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn')
                          or original_id in confirmed)
         items.append({'original': original_id, 'ts': ts, 'data': card.get('data') or {},
-                      'withdrawn': withdrawn})
+                      'withdrawn': withdrawn, 'pending_withdraw': (not withdrawn) and (original_id in pending_wd)})
     items.sort(key=lambda x: x['ts'])
     return start, end, _dedupe_by_name(items)
 
 
 def _dedupe_by_name(items):
-    """Keep only the latest arranged record per normalized 姓名 (items sorted oldest first)."""
+    """Keep only the latest arranged record per normalized (姓名, 银行) (items sorted oldest first)."""
     latest = {}
     for item in items:
-        name = re.sub(r'\s+', '', str((item.get('data') or {}).get('姓名') or ''))
-        latest[name or f"#{item['original']}"] = item
+        key = _name_bank_key(item.get('data'))
+        latest[key or f"#{item['original']}"] = item
     kept = list(latest.values())
     kept.sort(key=lambda x: x['ts'])
     return kept
@@ -2095,6 +2457,8 @@ def _arranged_today_text(start, end, items, page=0) -> str:
             line += ' 🌟 优先'
         if item['withdrawn']:
             line += f'  {WITHDRAWN_REMARK}'
+        elif item.get('pending_withdraw'):
+            line += '  ⏳撤卡待确认'
         lines.append(line)
     return '\n'.join(lines)
 
@@ -2709,3 +3073,66 @@ async def day_page(update, context):
         except TelegramError:
             pass
     await query.answer()
+
+
+async def card_voided_noop(update, context):
+    query = update.callback_query
+    if query:
+        await query.answer('该卡已作废')
+
+
+async def correct_card(update, context):
+    """纠错: reply to an A-group card message to void (if unarranged) or withdraw-then-reenter (if arranged)."""
+    if not _group(update):
+        return
+    msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
+    if _is_b_group(gid):
+        return await msg.reply_text(A_GROUP_ONLY_TEXT)
+    target = msg.reply_to_message
+    if not target:
+        return await msg.reply_text('请回复需要纠错的原卡消息发送「纠错」。')
+    async with asynccontextmanager(get_db)() as db:
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await msg.reply_text('双群同步未开启，无法纠错重录。')
+        key, card = await _find_card_by_notice(db, bid, gid, target.message_id)
+        if not card:
+            cand_key = _key(bid, 'card', gid, target.message_id)
+            cand = await _read(db, cand_key)
+            if isinstance(cand, dict):
+                key, card = cand_key, cand
+        if not isinstance(card, dict) or not key:
+            return await msg.reply_text('未找到对应的卡片记录，请回复机器人的原卡消息发送「纠错」。')
+        try:
+            original_id = int(key.rsplit(':', 1)[1])
+        except ValueError:
+            return await msg.reply_text('卡片记录无效。')
+        # Case A: unarranged card -> void immediately and open fresh collection
+        if not card.get('arranged'):
+            card['voided'] = True
+            card['cancelled'] = True
+            await _write(db, key, card)
+            await _clear_amount_edits(db, bid, gid, original_id)
+            await _write(db, _key(bid, 'card_pending', gid, uid), {
+                'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+                'data': {}, 'has_photo': False, 'amount': None})
+            await db.commit()
+            if card.get('notice'):
+                await _set_markup_by_id(context.bot, gid, card['notice'], _voided_card_keyboard())
+            return await msg.reply_text('已作废原卡，请重新发送卡信息、身份证照片和金额进行录入。')
+        # Case C: already withdrawn -> open fresh collection directly
+        if _is_withdrawn(card):
+            await _write(db, _key(bid, 'card_pending', gid, uid), {
+                'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+                'data': {}, 'has_photo': False, 'amount': None})
+            await db.commit()
+            return await msg.reply_text('该卡已下卡，请直接发送新的卡信息、身份证照片和金额重新录入。')
+        pair_id = pair['id']
+        notice_id = card.get('notice')
+    # Case B: arranged and active -> initiate withdrawal loop with pending_correction=True
+    status, sent, state = await _send_pause_request(
+        context, gid, original_id, expected_pair=pair_id,
+        source_notice=notice_id, pending_correction=True, correction_uid=uid, notify_a=False)
+    if not sent:
+        return await msg.reply_text(status)
+    await msg.reply_text('该卡已排，已向 B 群发送撤卡通知，等待 B 群确认下卡后自动进入纠错重录。')
