@@ -296,7 +296,7 @@ async def confirm_pause(update, context):
             pass
 
 
-# ---------- Card issuance (A-group desensitized card + 排卡/已排 → B-group note) ----------
+# ---------- Card issuance: 发「排卡」开始收录 ----------
 
 _CARD_FIELDS = (
     ('姓名', r'(?:姓名|名字)\s*[:：]\s*(.+?)(?=\n|$)'),
@@ -348,25 +348,63 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False):
     return InlineKeyboardMarkup([row])
 
 
-async def maybe_create_card(update, context):
-    """Detect card info in A group and reply with desensitized card + buttons."""
+async def start_collect_card(update, context):
+    """Send 排卡 to start collecting. Reply to card info, or send info next."""
     if not _group(update):
         return
-    msg = update.effective_message
+    msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
+    async with asynccontextmanager(get_db)() as db:
+        if not await is_operator(uid, gid, db):
+            return await msg.reply_text('只有授权操作人可以排卡。')
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await msg.reply_text('双群同步未开启，无法排卡。')
+        # If replied to a message that already has card info, generate immediately
+        source_text = ''
+        source_id = msg.message_id
+        if msg.reply_to_message:
+            source_text = msg.reply_to_message.text or msg.reply_to_message.caption or ''
+            source_id = msg.reply_to_message.message_id
+        data = _parse_card(source_text)
+        if data:
+            try:
+                notice = await msg.reply_text(
+                    _card_text(data),
+                    reply_markup=_card_keyboard(pair['id'], source_id),
+                )
+            except TelegramError:
+                return
+            await _write(db, _key(bid, 'card', gid, source_id), {
+                'id': pair['id'], 'peer': pair['peer'], 'notice': notice.message_id,
+                'data': data, 'arranged': False,
+            })
+            await db.commit()
+            return
+        # Otherwise mark pending collection for this user
+        await _write(db, _key(bid, 'card_pending', gid, uid), {
+            'pair': pair['id'], 'expires': time.time() + 300,
+        })
+        await db.commit()
+        await msg.reply_text('请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）。5 分钟内有效。')
+
+
+async def collect_card_info(update, context):
+    """If user has pending collection, parse the next message as card info."""
+    if not _group(update):
+        return
+    msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
     text = msg.text or msg.caption or ''
+    if text.strip() in ('排卡', '撤卡', '同步', '删卡'):
+        return
     data = _parse_card(text)
     if not data:
         return
-    gid, bid = update.effective_chat.id, context.bot.id
     async with asynccontextmanager(get_db)() as db:
-        if not await is_operator(update.effective_user.id, gid, db):
+        pending = await _read(db, _key(bid, 'card_pending', gid, uid))
+        if not pending or pending.get('expires', 0) < time.time():
             return
         pair = await _active_pair(db, bid, gid)
-        if not pair:
-            return
-        # Avoid duplicate cards for the same source message
-        existing = await _read(db, _key(bid, 'card', gid, msg.message_id))
-        if existing:
+        if not pair or pair['id'] != pending.get('pair'):
             return
         try:
             notice = await msg.reply_text(
@@ -379,6 +417,7 @@ async def maybe_create_card(update, context):
             'id': pair['id'], 'peer': pair['peer'], 'notice': notice.message_id,
             'data': data, 'arranged': False,
         })
+        await _write(db, _key(bid, 'card_pending', gid, uid), None)
         await db.commit()
 
 
@@ -406,16 +445,13 @@ async def arrange_card(update, context):
             return await query.answer('卡片关联失效。', show_alert=True)
         if card.get('arranged'):
             return await query.answer('已排。')
-        # Send note to B
         note_text = '备注\n' + _card_text(card['data'], arranged=True)
         try:
             note = await context.bot.send_message(
                 chat_id=pair['peer'], text=note_text,
-                reply_to_message_id=None,
             )
         except TelegramError:
             return await query.answer('同步到对方群失败。', show_alert=True)
-        # Link the note as the synced message so later 撤卡 works
         await _write(db, _key(bid, 'msg', gid, original_id),
                      {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
         await _write(db, _key(bid, 'msg', pair['peer'], note.message_id),
