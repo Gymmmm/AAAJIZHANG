@@ -4,6 +4,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from sqlalchemy import select
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from ..models import SystemConfig, get_db
 from .operator import require_manager, is_operator
@@ -163,3 +164,84 @@ async def sync_card_reply(update, context):
         await _write(db, receipt, {'id': pair['id']})
         await db.commit()
         await msg.reply_text('✅ 已同步「删卡」回复，未删除消息。')
+
+
+async def request_pause(update, context):
+    """Send a stop-only notice for an already linked message; never copy its content."""
+    if not _group(update):
+        return
+    msg, gid, bid = update.effective_message, update.effective_chat.id, context.bot.id
+    original = msg.reply_to_message
+    if not original:
+        return await msg.reply_text('请回复已关联的消息发送「撤卡」。')
+    async with asynccontextmanager(get_db)() as db:
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await msg.reply_text('双群同步未开启，暂停通知未发送。')
+        mapped = await _read(db, _key(bid, 'msg', gid, original.message_id))
+        if not mapped or mapped['id'] != pair['id'] or mapped['peer'] != pair['peer']:
+            return await msg.reply_text('没有有效的消息关联，暂停通知未发送。')
+        index = _key(bid, 'pause_source', pair['id'], gid, original.message_id)
+        previous = await _read(db, index)
+        if previous:
+            old = await _read(db, _key(bid, 'pause', previous))
+            if old:
+                return await msg.reply_text('已收到停止确认。' if old['confirmed'] else '暂停通知已发送，等待停止确认。')
+        ident = secrets.token_hex(12)
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认下卡', callback_data='yampause:' + ident)]])
+        try:
+            notice = await context.bot.send_message(
+                chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击确认',
+                reply_to_message_id=mapped['message'], allow_sending_without_reply=False,
+                reply_markup=keyboard)
+        except TelegramError:
+            return await msg.reply_text('暂停通知未送达，请人工联系确认。')
+        await _write(db, _key(bid, 'pause', ident), {
+            'pair': pair['id'], 'source': gid, 'original': original.message_id,
+            'peer': pair['peer'], 'notice': notice.message_id, 'confirmed': False})
+        await _write(db, index, ident)
+        await db.commit()
+        await msg.reply_text('🛑 暂停通知已发送，等待确认；原消息未删除。')
+
+
+async def confirm_pause(update, context):
+    """Report a human's explicit stop confirmation back to the requesting group."""
+    query = update.callback_query
+    if not query:
+        return
+    if not _group(update) or not query.message or not query.data:
+        return await query.answer('仅限对应群成员确认。', show_alert=True)
+    gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
+    ident = query.data.removeprefix('yampause:')
+    async with asynccontextmanager(get_db)() as db:
+        key = _key(bid, 'pause', ident)
+        request = await _read(db, key)
+        pair = await _active_pair(db, bid, gid)
+        if (not request or not pair or request['peer'] != gid
+                or request['notice'] != query.message.message_id
+                or request['pair'] != pair['id'] or request['source'] != pair['peer']):
+            return await query.answer('暂停通知已失效或不属于本群。', show_alert=True)
+        if request['confirmed']:
+            return await query.answer('已记录确认。')
+        try:
+            member = await context.bot.get_chat_member(gid, uid)
+        except TelegramError:
+            return await query.answer('无法核实成员身份，未确认。', show_alert=True)
+        if member.status not in ('member', 'administrator', 'creator') and not (
+                member.status == 'restricted' and getattr(member, 'is_member', False)):
+            return await query.answer('仅限本群成员确认。', show_alert=True)
+        try:
+            await context.bot.send_message(
+                chat_id=request['source'], text='✅ 已收到成员停止确认。',
+                reply_to_message_id=request['original'], allow_sending_without_reply=False)
+        except TelegramError:
+            return await query.answer('反馈未送达，请人工联系或重试。', show_alert=True)
+        request['confirmed'] = True
+        request['confirmed_by'] = uid
+        await _write(db, key, request)
+        await db.commit()
+        await query.answer('停止确认已反馈。')
+        try:
+            await query.edit_message_text('✅ 已记录停止确认，并反馈请求方。')
+        except TelegramError:
+            pass
