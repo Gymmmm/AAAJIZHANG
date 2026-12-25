@@ -2519,3 +2519,63 @@ class PrivateArchiveTests(ArchiveAndQuickSelectTests):
 for _n in dir(CardCollectionTests):
     if _n.startswith('test_'):
         setattr(PrivateArchiveTests, _n, None)
+
+
+class SpaceSeparatedAndPrivateListTests(PrivateArchiveTests):
+    SAMPLE = '🎀1\n姓名 李见邦\n开户行 襄城胜利街支行\n卡号 6212261804007121126\n银行 中国工商银行\n5内'
+
+    def test_space_separated_fields_parse(self):
+        for text in (self.SAMPLE, self.SAMPLE.split('\n', 1)[1]):
+            d = group_sync._parse_card_fields(text)
+            self.assertEqual(d.get('姓名'), '李见邦')
+            self.assertEqual(d.get('开户行'), '襄城胜利街支行')
+            self.assertEqual(d.get('卡号'), '6212261804007121126')
+            self.assertEqual(d.get('银行'), '中国工商银行')
+        d = group_sync._parse_card_fields(CARD)
+        self.assertEqual(d.get('银行'), '工商银行')
+        self.assertEqual(d.get('姓名'), '张三')
+
+    def test_short_nei_amount_normalized(self):
+        for text, want in (('5内', '5万内'), ('10内', '10万内'), ('3.5内', '3.5万内'),
+                           ('5万内', '5万内'), ('金额 5万内', '5万内'), ('金额：10万内', '10万内'),
+                           (self.SAMPLE, '5万内')):
+            self.assertEqual(group_sync._parse_amount(text), want, text)
+        self.assertIsNone(group_sync._parse_amount('🎀1'))
+        self.assertIsNone(group_sync._parse_amount('卡号 6212261804007121126'))
+
+    async def test_private_add_accepts_screenshot_format(self):
+        upd, q = self.pcb('yamcardnew')
+        await group_sync.new_card_entry(upd, self.ctx)
+        self.notices.clear()
+        await self.pcall(self.SAMPLE)
+        self.assertIn('还缺少：身份证照片', self.last())
+        self.assertNotIn('姓名', self.last())
+        await self.pcall(None, photo=self.photo('PHLJ'))
+        self.assertIn('已保存到卡资料', self.last())
+        items = await self.a_archive()
+        item = next(x for x in items if x['姓名'] == '李见邦')
+        self.assertEqual(item['银行'], '中国工商银行')
+        self.assertEqual(item['金额'], '5万内')
+
+    async def test_private_archive_reads_production_layout(self):
+        # Production layout: bot 900, A group -1 paired with B -2, archive key card_archive:<A>.
+        async with self.sessions() as db:
+            await group_sync._write(db, 'group_sync:900:card_archive:-1', [
+                {'姓名': '杨麒麟', '银行': '工商银行', '卡号': '6217211804027637184', '开户行': '支行',
+                 '金额': '10万内', 'photo_file_id': 'PH1', 'photo_type': 'photo', 'ts': 2},
+                {'姓名': '张自尧', '银行': '湖北农村信用社', '卡号': '6217211804027638405', '开户行': '支行',
+                 '金额': '5万内', 'photo_file_id': 'PH2', 'photo_type': 'photo', 'ts': 1},
+            ])
+            await db.commit()
+            self.assertEqual(await group_sync._resolve_a_group_id(db, 900), -1)
+        self.notices.clear()
+        await self.pcall('卡资料')
+        text, kb = self.notices[-1]
+        self.assertIn('共 2 条', text)
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertEqual(labels, ['1. 杨麒麟（工商银行）', '2. 张自尧（湖北农村信用社）', '➕ 新增'])
+
+
+for _n in dir(PrivateArchiveTests):
+    if _n.startswith('test_'):
+        setattr(SpaceSeparatedAndPrivateListTests, _n, None)

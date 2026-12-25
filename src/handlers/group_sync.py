@@ -538,11 +538,12 @@ async def confirm_pause(update, context):
 
 # ---------- Card issuance: 发「排卡」开始收录 ----------
 
+_FIELD_SEP = r'(?:\s*[:：]\s*|[^\S\n]+)'
 _CARD_FIELDS = (
-    ('姓名', r'(?:姓名|名字)\s*[:：]\s*(.+?)(?=\n|$)'),
-    ('银行', r'(?:银行)\s*[:：]\s*(.+?)(?=\n|$)'),
-    ('卡号', r'(?:卡号|银行卡号)\s*[:：]\s*(.+?)(?=\n|$)'),
-    ('开户行', r'(?:开户行)\s*[:：]\s*(.+?)(?=\n|$)'),
+    ('姓名', r'(?:姓名|名字)' + _FIELD_SEP + r'(.+?)(?=\n|$)'),
+    ('银行', r'(?<!开户)银行' + _FIELD_SEP + r'(.+?)(?=\n|$)'),
+    ('卡号', r'(?:卡号|银行卡号)' + _FIELD_SEP + r'(.+?)(?=\n|$)'),
+    ('开户行', r'开户行' + _FIELD_SEP + r'(.+?)(?=\n|$)'),
 )
 
 
@@ -555,7 +556,7 @@ def _mask_card(num: str) -> str:
 
 def _parse_card(text: str):
     text = text or ''
-    if not re.search(r'(?:卡号|银行卡号)\s*[:：]\s*\S', text):
+    if not re.search(r'(?:卡号|银行卡号)' + _FIELD_SEP + r'\S', text):
         return None
     data = {}
     for label, pat in _CARD_FIELDS:
@@ -647,7 +648,7 @@ def _normalize_amount(value: str) -> str:
     m = _SINGLE_PARTS.match(s)
     if m:
         num, unit, yuan, tail = m.groups()
-        if not unit and not yuan and not tail:
+        if not unit and not yuan and (not tail or tail in ('内', '以内')):
             try:
                 v = float(num)
             except ValueError:
