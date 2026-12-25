@@ -80,7 +80,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         return self.notices[-1][0] if self.notices else ''
 
     def card_notices(self):
-        return [(t, k) for t, k in self.notices if t.startswith('身份资料待核实')]
+        return [(t, k) for t, k in self.notices if t.startswith('姓名：')]
 
     @staticmethod
     def photo(fid='PH1'):
@@ -133,7 +133,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('金额：50000', text)
         self.assertIn('姓名：张三', text)
         buttons = [b.text for b in kb.inline_keyboard[0]]
-        self.assertEqual(buttons, ['排卡', '取消排卡'])
+        self.assertEqual(buttons, ['✅ 排卡', '取消排卡'])
         self.assertIsNone(await self.pending())
         stored = list((await self.cards()).values())
         self.assertEqual(len(stored), 1)
@@ -556,7 +556,7 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
         self.assertEqual(len(cards), 1)
         self.assertIn('金额：10万内', cards[0][0])
         self.assertIn('卡号：6222021234567890123', cards[0][0])
-        self.assertEqual([b.text for b in cards[0][1].inline_keyboard[0]], ['排卡', '取消排卡'])
+        self.assertEqual([b.text for b in cards[0][1].inline_keyboard[0]], ['✅ 排卡', '取消排卡'])
         stored = list((await self.cards()).values())
         self.assertTrue(any(c.get('photo_file_id') == 'PHS' for c in stored))
 
@@ -632,3 +632,151 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
 for _n in dir(CardCollectionTests):
     if _n.startswith('test_'):
         setattr(ArchiveAndQuickSelectTests, _n, None)
+
+
+class PhotoCardLayoutTests(CardCollectionTests):
+    def media_msg_setup(self):
+        async def reply_media(caption=None, reply_markup=None, **kw):
+            self.notices.append((caption, reply_markup))
+            self.media_sent.append(kw)
+            return NS(message_id=5000 + len(self.notices))
+        self.media_sent = []
+        orig = self.msg
+
+        def msg(*a, **kw):
+            m = orig(*a, **kw)
+            m.reply_photo = AsyncMock(side_effect=reply_media)
+            m.reply_document = AsyncMock(side_effect=reply_media)
+            return m
+        self.msg = msg
+        self.bot.send_photo = AsyncMock(return_value=NS(message_id=901))
+        self.bot.send_document = AsyncMock(return_value=NS(message_id=902))
+
+    async def gen(self, card=CARD, document=False):
+        await self.call(group_sync.start_collect_card, '排卡')
+        kw = {'document': NS(file_id='DOCL')} if document else {'photo': self.photo('PHL')}
+        m = await self.call(group_sync.collect_card_info, None, caption=card + '\n金额 5万内', **kw)
+        return m
+
+    async def card_record(self):
+        items = list((await self.cards()).items())
+        return items[-1]
+
+    def cb(self, data, notice_id, media=True, gid=-1):
+        message = NS(message_id=notice_id, text=None if media else 'card',
+                     photo=(NS(file_id='PHL'),) if media else None, document=None,
+                     reply_markup=None, from_user=NS(id=900),
+                     reply_text=AsyncMock(side_effect=self.reply))
+        query = NS(data=data, message=message, answer=AsyncMock(),
+                   edit_message_text=AsyncMock(), edit_message_caption=AsyncMock(),
+                   edit_message_reply_markup=AsyncMock())
+        upd = NS(callback_query=query, effective_chat=NS(id=gid, type='supergroup', title='t'),
+                 effective_user=NS(id=100, is_bot=False), effective_message=message)
+        return upd, query
+
+    async def test_photo_card_sent_as_photo_with_clean_caption(self):
+        self.media_msg_setup()
+        m = await self.gen()
+        m.reply_photo.assert_awaited_once()
+        self.assertEqual(m.reply_photo.call_args.kwargs['photo'], 'PHL')
+        m.reply_text.assert_not_called()
+        caption = m.reply_photo.call_args.kwargs['caption']
+        self.assertTrue(caption.startswith('姓名：张三'))
+        self.assertNotIn('身份资料待核实', caption)
+        self.assertNotIn('银行：—', caption)
+        self.assertIn('银行：工商银行', caption)
+        self.assertIn('卡号：6222021234567890123', caption)
+        self.assertIn('金额：5万内', caption)
+        kb = m.reply_photo.call_args.kwargs['reply_markup']
+        self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['✅ 排卡', '取消排卡'])
+        _, card = await self.card_record()
+        self.assertEqual(card['notice_media'], 'photo')
+
+    async def test_document_card_sent_as_document(self):
+        self.media_msg_setup()
+        m = await self.gen(document=True)
+        m.reply_document.assert_awaited_once()
+        self.assertEqual(m.reply_document.call_args.kwargs['document'], 'DOCL')
+
+    async def test_no_photo_falls_back_to_text(self):
+        # legacy: card record without photo cannot happen in new flow, but text fallback exists
+        self.media_msg_setup()
+        msg = self.msg(text='x')
+        pending = {'data': {'姓名': '张三', '卡号': '6222021234567890123'}, 'amount': '5万内'}
+        async with self.sessions() as db:
+            ok = await group_sync._finish_card(db, msg, 900, -1, 100, {'id': 'p', 'peer': -2}, pending, 77)
+        self.assertTrue(ok)
+        msg.reply_text.assert_awaited()
+        msg.reply_photo.assert_not_awaited()
+
+    def test_bank_extraction(self):
+        cases = {
+            '湖北农村信用社九集支行': '湖北农村信用社',
+            '中国工商银行襄阳檀溪支行': '中国工商银行',
+            '招商银行深圳高新园支行': '招商银行',
+            '建设银行北京朝阳分行': '建设银行',
+            '某某支行': '',
+        }
+        for src, want in cases.items():
+            self.assertEqual(group_sync._bank_from_branch(src), want, src)
+        text = group_sync._card_text({'姓名': '张自尧', '银行': '', '卡号': '6224 1212 5200 8405',
+                                      '开户行': '湖北农村信用社九集支行', '金额': '5万内'})
+        self.assertEqual(text, '姓名：张自尧\n银行：湖北农村信用社\n卡号：6224 1212 5200 8405\n'
+                               '开户行：湖北农村信用社九集支行\n金额：5万内')
+        text = group_sync._card_text({'姓名': '张三', '卡号': '1', '开户行': '某某支行'})
+        self.assertNotIn('银行', text)
+
+    async def test_arrange_sends_photo_to_b_and_edits_caption(self):
+        self.media_msg_setup()
+        await self.gen()
+        key, card = await self.card_record()
+        original_id = int(key.rsplit(':', 1)[1])
+        upd, q = self.cb(f"yamcardarr:{card['id']}:{original_id}", card['notice'])
+        await group_sync.arrange_card(upd, self.ctx)
+        self.bot.send_photo.assert_awaited_once()
+        kw = self.bot.send_photo.call_args.kwargs
+        self.assertEqual(kw['chat_id'], -2)
+        self.assertEqual(kw['photo'], 'PHL')
+        self.assertNotIn('备注\n已排', kw['caption'])
+        self.assertFalse(kw['caption'].startswith('备注'))
+        self.assertNotIn('已排', kw['caption'])
+        self.assertTrue(kw['caption'].startswith('姓名：张三'))
+        btns = kw['reply_markup'].inline_keyboard[0]
+        self.assertEqual([b.text for b in btns], ['📝 备注'])
+        self.assertEqual(btns[0].callback_data, f"yamcardnote:{card['id']}:{original_id}")
+        q.edit_message_caption.assert_awaited_once()
+        q.edit_message_text.assert_not_called()
+        ek = q.edit_message_caption.call_args.kwargs
+        self.assertEqual([b.text for b in ek['reply_markup'].inline_keyboard[0]], ['✅ 已排', '🛑 撤卡'])
+        # 📝 备注 answers with summary
+        upd2, q2 = self.cb(btns[0].callback_data, 901, gid=-2)
+        await group_sync.show_card_note(upd2, self.ctx)
+        self.assertIn('金额：5万内', q2.answer.call_args.args[0])
+
+    async def test_cancel_edits_photo_caption(self):
+        self.media_msg_setup()
+        await self.gen()
+        _, card = await self.card_record()
+        upd, q = self.cb('yamcardcancel', card['notice'])
+        await group_sync.cancel_card(upd, self.ctx)
+        q.edit_message_caption.assert_awaited_once()
+        q.edit_message_text.assert_not_called()
+        self.assertIn('已取消排卡', q.edit_message_caption.call_args.kwargs['caption'])
+
+    async def test_confirm_saved_identity_clears_buttons_and_blocks_double_click(self):
+        self.media_msg_setup()
+        await self.gen()
+        self.notices.clear()
+        upd, q = self.cb('yamcardok:0', 700, media=False)
+        await group_sync.confirm_saved_identity(upd, self.ctx)
+        q.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+        self.assertEqual(len(self.card_notices()), 1)
+        upd2, q2 = self.cb('yamcardok:0', 700, media=False)
+        await group_sync.confirm_saved_identity(upd2, self.ctx)
+        self.assertEqual(len(self.card_notices()), 1)
+        self.assertIn('重复', q2.answer.call_args.args[0])
+
+
+for _n in dir(CardCollectionTests):
+    if _n.startswith('test_'):
+        setattr(PhotoCardLayoutTests, _n, None)
