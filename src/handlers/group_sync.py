@@ -191,7 +191,7 @@ async def _send_pause(context, gid, original_id, expected_pair=None, source_noti
             if old:
                 return ('已收到停止确认。' if old['confirmed'] else '暂停通知已发送，等待停止确认。'), True
         ident = secrets.token_hex(12)
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认下卡', callback_data='yampause:' + ident)]])
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认撤卡', callback_data='yampause:' + ident)]])
         try:
             notice = await context.bot.send_message(
                 chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击确认',
@@ -230,10 +230,10 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
                     return '该卡已确认下卡。', True, 'confirmed'
                 return '撤卡通知已发送，等待对方群确认下卡。', True, 'pending'
         ident = secrets.token_hex(12)
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认下卡', callback_data='yampause:' + ident)]])
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认撤卡', callback_data='yampause:' + ident)]])
         try:
             notice = await context.bot.send_message(
-                chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击「✅ 确认下卡」。',
+                chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击确认',
                 reply_to_message_id=mapped['message'], allow_sending_without_reply=False,
                 reply_markup=keyboard)
         except TelegramError:
@@ -244,7 +244,22 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
             'source_notice': source_notice})
         await _write(db, index, ident)
         await db.commit()
-        return '撤卡通知已发送到对方群，等待对方确认下卡。', True, 'sent'
+        # Tell the requesting A group under its master card (card body untouched).
+        card = await _read(db, _key(bid, 'card', gid, original_id))
+        reply_to = card.get('notice') if isinstance(card, dict) and card.get('notice') else original_id
+        try:
+            a_notice = await context.bot.send_message(
+                chat_id=gid, text=WITHDRAW_SENT_TEXT,
+                reply_to_message_id=reply_to, allow_sending_without_reply=True)
+            if a_notice is not None and getattr(a_notice, 'message_id', None):
+                req = await _read(db, _key(bid, 'pause', ident))
+                if isinstance(req, dict):
+                    req['a_notice'] = a_notice.message_id
+                    await _write(db, _key(bid, 'pause', ident), req)
+                    await db.commit()
+        except TelegramError:
+            pass
+        return WITHDRAW_SENT_TEXT, True, 'sent'
 
 
 async def request_pause(update, context):
@@ -322,12 +337,26 @@ async def confirm_pause(update, context):
         if member.status not in ('member', 'administrator', 'creator') and not (
                 member.status == 'restricted' and getattr(member, 'is_member', False)):
             return await query.answer('仅限本群成员确认。', show_alert=True)
-        try:
-            await context.bot.send_message(
-                chat_id=request['source'], text='✅ 已收到成员停止确认。',
-                reply_to_message_id=request['original'], allow_sending_without_reply=False)
-        except TelegramError:
-            return await query.answer('反馈未送达，请人工联系或重试。', show_alert=True)
+        feedback = '✅ 已收到停止确认。可以下卡'
+        edited = False
+        if request.get('a_notice'):
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=request['source'], message_id=request['a_notice'], text=feedback)
+                edited = True
+            except TelegramError:
+                edited = False
+        if not edited:
+            reply_to = request['original']
+            src_card = await _read(db, _key(bid, 'card', request['source'], request['original']))
+            if isinstance(src_card, dict) and src_card.get('notice'):
+                reply_to = src_card['notice']
+            try:
+                await context.bot.send_message(
+                    chat_id=request['source'], text=feedback,
+                    reply_to_message_id=reply_to, allow_sending_without_reply=False)
+            except TelegramError:
+                return await query.answer('反馈未送达，请人工联系或重试。', show_alert=True)
         request['confirmed'] = True
         request['confirmed_by'] = uid
         await _write(db, key, request)
@@ -595,6 +624,7 @@ def _b_note_keyboard(pair_id, original_id, data, withdrawn=False):
 
 
 WITHDRAWN_REMARK = '🚫 已下卡'
+WITHDRAW_SENT_TEXT = '🛑 撤卡通知已发送，等待确认；原消息未删除。'
 
 
 def _b_remark(data: dict) -> str:

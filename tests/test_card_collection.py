@@ -1408,7 +1408,9 @@ class BCardButtonFormatTests(ArrangedTodayTests):
         a = [e for e in edits if e['chat_id'] == -1 and e['message_id'] == card['notice']]
         self.assertTrue(a, edits)
         self.assertEqual([[x.text for x in r] for r in a[-1]['reply_markup'].inline_keyboard], [['🚫 已下卡']])
-        self.bot.edit_message_text.assert_not_called()
+        # Text edits are only allowed on the withdrawal notices, never on the card bodies.
+        for c in self.bot.edit_message_text.call_args_list:
+            self.assertNotIn(c.kwargs.get('message_id'), (card['notice'], card['note']), c.kwargs)
 
     async def test_b_initiated_document_withdraw_updates_b_button(self):
         original_id, card = await self._arranged_card(document=True)
@@ -1903,9 +1905,14 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         notices = self._b_notices()
         self.assertEqual(len(notices), 1, notices)
         self.assertEqual(notices[0]['reply_to_message_id'], card['note'])
+        self.assertEqual(notices[0]['text'], '🛑 撤卡通知\n请求撤卡，确认下卡请点击确认')
+        a_notices = [c.kwargs for c in self.bot.send_message.call_args_list
+                     if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '🛑 撤卡通知已发送，等待确认；原消息未删除。']
+        self.assertEqual(len(a_notices), 1, self.bot.send_message.call_args_list)
+        self.assertEqual(a_notices[0]['reply_to_message_id'], card['notice'])
         btn = notices[0]['reply_markup'].inline_keyboard[0][0]
-        self.assertEqual(btn.text, '✅ 确认下卡')
-        self.assertIn('等待对方确认下卡', q.answer.call_args.args[0])
+        self.assertEqual(btn.text, '✅ 确认撤卡')
+        self.assertEqual(q.answer.call_args.args[0], '🛑 撤卡通知已发送，等待确认；原消息未删除。')
         restored = [[b.text for b in r] for r in q.edit_message_reply_markup.call_args.kwargs['reply_markup'].inline_keyboard]
         self.assertEqual(restored, [['📝 5万内'], ['🌟优先', '✏️改额', '⛔️撤卡']])
         await self._assert_still_active(card)
@@ -1917,9 +1924,18 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         self.assertEqual(len([x for x in await self._pending_requests() if not x[1].get('confirmed')]), 1)
         # B confirms
         self.bot.edit_message_reply_markup = AsyncMock()
+        self.bot.send_message.reset_mock()
+        self.bot.edit_message_text.reset_mock()
         bq = await self._b_confirm_pending()
         bq.edit_message_text.assert_awaited()
-        self.assertIsNone(bq.edit_message_text.call_args.kwargs.get('reply_markup'))
+        bc = bq.edit_message_text.call_args
+        self.assertEqual(bc.args[0] if bc.args else bc.kwargs.get('text'), '✅ 已记录停止确认，并反馈请求方。')
+        self.assertIsNone(bc.kwargs.get('reply_markup'))
+        feedback = [c.kwargs for c in self.bot.edit_message_text.call_args_list
+                    if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '✅ 已收到停止确认。可以下卡']
+        feedback += [c.kwargs for c in self.bot.send_message.call_args_list
+                     if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '✅ 已收到停止确认。可以下卡']
+        self.assertTrue(feedback, (self.bot.edit_message_text.call_args_list, self.bot.send_message.call_args_list))
         await self._assert_withdrawn_everywhere(card)
 
     async def test_day_list_withdraw_request_waits_for_b_confirmation(self):
@@ -1937,8 +1953,13 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         notices = self._b_notices()
         self.assertEqual(len(notices), 1, notices)
         self.assertEqual(notices[0]['reply_to_message_id'], card['note'])
-        self.assertEqual(notices[0]['reply_markup'].inline_keyboard[0][0].text, '✅ 确认下卡')
-        self.assertIn('等待对方确认下卡', q.answer.call_args.args[0])
+        self.assertEqual(notices[0]['text'], '🛑 撤卡通知\n请求撤卡，确认下卡请点击确认')
+        a_notices = [c.kwargs for c in self.bot.send_message.call_args_list
+                     if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '🛑 撤卡通知已发送，等待确认；原消息未删除。']
+        self.assertEqual(len(a_notices), 1, self.bot.send_message.call_args_list)
+        self.assertEqual(a_notices[0]['reply_to_message_id'], card['notice'])
+        self.assertEqual(notices[0]['reply_markup'].inline_keyboard[0][0].text, '✅ 确认撤卡')
+        self.assertEqual(q.answer.call_args.args[0], '🛑 撤卡通知已发送，等待确认；原消息未删除。')
         c = q.edit_message_text.call_args
         kw = dict(c.kwargs)
         if c.args:
