@@ -240,6 +240,14 @@ async def request_pause_button(update, context):
     if member.status not in ('member', 'administrator', 'creator') and not (
             member.status == 'restricted' and getattr(member, 'is_member', False)):
         return await query.answer('仅限本群成员操作。', show_alert=True)
+    async with asynccontextmanager(get_db)() as db:
+        card = await _read(db, _key(context.bot.id, 'card', gid, original_id))
+    if (isinstance(card, dict) and card.get('arranged')
+            and card.get('notice') == query.message.message_id):
+        if card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'):
+            return await query.answer('🚫已下卡', show_alert=True)
+        await _set_query_markup(query, _withdraw_confirm_keyboard(pair_id, original_id))
+        return await query.answer('确认撤卡？')
     status, sent = await _send_pause(context, gid, original_id, expected_pair=pair_id,
                                      source_notice=query.message.message_id)
     await query.answer(status, show_alert=not sent)
@@ -289,9 +297,10 @@ async def confirm_pause(update, context):
         withdrawn_card = await _mark_card_withdrawn(db, context.bot, bid, request, pair)
         if withdrawn_card:
             pass
-        elif request.get('source_notice'):
+        elif request.get('source_notice') and not isinstance(
+                await _read(db, _key(bid, 'card', request['source'], request['original'])), dict):
             try:
-                src_card = await _read(db, _key(bid, 'card', request['source'], request['original']))
+                src_card = None
                 media = src_card.get('notice_media') if isinstance(src_card, dict) else None
                 await _edit_card_by_id(context.bot, request['source'], request['source_notice'],
                                        '✅ 已收到成员停止确认。', media=media)
@@ -515,24 +524,39 @@ def _card_bank(data: dict) -> str:
 
 
 def _card_text(data: dict, arranged: bool = False, b_group: bool = False) -> str:
+    """Card body: always only 姓名/银行/卡号/开户行 (A and B). Never edited after creation."""
     data = data or {}
-    lines = [
+    return '\n'.join([
         f"姓名：{data.get('姓名') or '—'}",
-    ]
-    bank = _card_bank(data)
-    if bank:
-        lines.append(f"银行：{bank}")
-    lines += [
+        f"银行：{_card_bank(data) or '—'}",
         f"卡号：{data.get('卡号') or '—'}",
         f"开户行：{data.get('开户行') or '—'}",
-        # B group sees the amount as 备注; a separate B remark (if any) stays on the same 备注 line.
-        (f"备注：{WITHDRAWN_REMARK}" if data.get('withdrawn')
-         else f"备注：{_b_remark(data)}" if b_group else f"金额：{data.get('金额') or '—'}"),
-    ]
-    return '\n'.join(lines)
+    ])
 
 
-WITHDRAWN_REMARK = '下卡🚫'
+PRIORITY_SUFFIX = ' 麻烦优先排单🔅'
+
+
+def _remark_label(data, withdrawn=False) -> str:
+    data = data or {}
+    if withdrawn or data.get('withdrawn'):
+        return '🚫已下卡'
+    amount = str(data.get('金额') or '').strip()
+    label = f"备注：{amount or '—'}"
+    if data.get('优先'):
+        label += PRIORITY_SUFFIX
+    return label
+
+
+def _b_note_keyboard(pair_id, original_id, data, withdrawn=False):
+    '''B-group card button: remark with amount, or withdrawn label after confirmation.'''
+    data = data or {}
+    label = _remark_label(data, withdrawn)
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        label, callback_data=f'yamcardnote:{pair_id}:{original_id}')]])
+
+
+WITHDRAWN_REMARK = '🚫已下卡'
 
 
 def _b_remark(data: dict) -> str:
@@ -570,21 +594,57 @@ async def _edit_card_by_id(bot, chat_id, message_id, text, media=None):
     return None
 
 
-def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=None):
+def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=None, data=None,
+                   withdrawn: bool = False):
+    """A-group master card buttons. The body never changes; state lives in the buttons."""
+    data = dict(data or {})
+    if amount is not None and '金额' not in data:
+        data['金额'] = amount
+    if withdrawn or data.get('withdrawn'):
+        return InlineKeyboardMarkup([[InlineKeyboardButton('🚫已下卡', callback_data='yamcardnoop')]])
+    remark = InlineKeyboardButton(_remark_label(data), callback_data=(
+        'yamcardnoop' if arranged else f'yamcardamt:{pair_id}:{msg_id}'))
     if not arranged:
-        label = f'💰 金额：{amount}' if amount else '💰 修改金额'
         return InlineKeyboardMarkup([
-            [InlineKeyboardButton(label, callback_data=f'yamcardamt:{pair_id}:{msg_id}')],
+            [remark],
             [
                 InlineKeyboardButton('💳排卡', callback_data=f'yamcardarr:{pair_id}:{msg_id}'),
                 InlineKeyboardButton('📑仅录入', callback_data=f'yamcardonly:{pair_id}:{msg_id}'),
             ],
         ])
-    row = [
-        InlineKeyboardButton('✅已排', callback_data='yamcardnoop'),
-        InlineKeyboardButton('⛔️撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
-    ]
-    return InlineKeyboardMarkup([row])
+    return InlineKeyboardMarkup([
+        [remark],
+        [
+            InlineKeyboardButton('✅已排', callback_data='yamcardnoop'),
+            InlineKeyboardButton('⛔️撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
+        ],
+    ])
+
+
+def _withdraw_confirm_keyboard(pair_id, msg_id):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton('确认撤卡', callback_data=f'yamcardwdok:{pair_id}:{msg_id}'),
+        InlineKeyboardButton('取消', callback_data=f'yamcardwdno:{pair_id}:{msg_id}'),
+    ]])
+
+
+async def _set_query_markup(query, markup):
+    """Change only the buttons of a card message (caption/text untouched)."""
+    try:
+        return await query.edit_message_reply_markup(reply_markup=markup)
+    except TelegramError as exc:
+        if 'not modified' in str(exc).lower():
+            return None
+        return None
+
+
+async def _set_markup_by_id(bot, chat_id, message_id, markup):
+    """Change only the buttons of a card message by id (caption/text untouched)."""
+    try:
+        return await bot.edit_message_reply_markup(
+            chat_id=chat_id, message_id=message_id, reply_markup=markup)
+    except TelegramError:
+        return None
 
 
 def _absorb(pending: dict, msg) -> bool:
@@ -676,7 +736,7 @@ async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context
     file_id = pending.get('photo_file_id')
     media_type = pending.get('photo_type') or 'photo'
     _fill_bank(data)
-    keyboard = _card_keyboard(pair['id'], source_id, amount=data.get('金额'))
+    keyboard = _card_keyboard(pair['id'], source_id, data=data)
     notice = None
     notice_media = None
     if file_id:
@@ -1147,6 +1207,11 @@ async def collect_card_info(update, context):
         if isinstance(edit, dict) and edit.get('expires', 0) >= time.time():
             if await _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
                 return
+        day_key = _day_note_key(bid, gid, uid)
+        day_edit = await _read(db, day_key)
+        if isinstance(day_edit, dict) and day_edit.get('expires', 0) >= time.time():
+            if await _apply_day_remark(db, context, msg, bid, gid, uid, day_key, day_edit):
+                return
         own_key = _key(bid, 'card_pending', gid, uid)
         pending_key, pending = own_key, await _read(db, own_key)
         if not isinstance(pending, dict):
@@ -1212,8 +1277,7 @@ async def arrange_card(update, context):
         if card.get('record_only'):
             return await query.answer('已录入，不能排卡。', show_alert=True)
         note_text = _card_text(card['data'], arranged=True, b_group=True)
-        note_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
-            '📝 备注', callback_data=f'yamcardnote:{pair_id}:{original_id}')]])
+        note_markup = _b_note_keyboard(pair_id, original_id, card['data'])
         file_id = card.get('photo_file_id')
         note = None
         note_media = None
@@ -1247,14 +1311,7 @@ async def arrange_card(update, context):
         card['note_media'] = note_media
         await _write(db, _key(bid, 'card', gid, original_id), card)
         await db.commit()
-        try:
-            await _edit_query_card(
-                query,
-                _card_text(card['data'], arranged=True),
-                reply_markup=_card_keyboard(pair_id, original_id, arranged=True),
-            )
-        except TelegramError:
-            pass
+        await _set_query_markup(query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
         await query.answer('已排，已同步备注到对方群。')
 
 
@@ -1293,14 +1350,7 @@ async def cancel_card(update, context):
             card['cancelled'] = True
             await _write(db, key, card)
             await db.commit()
-        try:
-            await _edit_query_card(
-                query,
-                _card_text(card.get('data') or {}) + '\n\n已取消排卡',
-                reply_markup=None,
-            )
-        except TelegramError:
-            pass
+        await _set_query_markup(query, None)
         await query.answer('已取消排卡')
 
 
@@ -1326,13 +1376,8 @@ async def show_card_note(update, context):
             card = await _read(db, _key(bid, 'card', gid, original_id))
     data = (card or {}).get('data') or {}
     if (card or {}).get('withdrawn') or data.get('withdrawn'):
-        summary = f"备注：{WITHDRAWN_REMARK}"
-        if data.get('姓名'):
-            summary = f"{data['姓名']}｜" + summary
-        return await query.answer(summary[:200], show_alert=True)
-    summary = f"金额：{data.get('金额') or '—'}"
-    if data.get('姓名'):
-        summary = f"{data['姓名']}｜" + summary
+        return await query.answer('🚫已下卡', show_alert=True)
+    summary = f"备注：{data.get('金额') or '—'}"
     await query.answer(summary[:200], show_alert=True)
 
 
@@ -1412,10 +1457,9 @@ async def _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
     await _update_archive_amount(db, bid, gid, data)
     await _write(db, edit_key, None)
     await db.commit()
-    await _edit_notice_full(
-        context.bot, gid, card['notice'], _card_text(data),
-        _card_keyboard(card['id'], edit['original'], arranged=False, amount=amount),
-        media=card.get('notice_media'))
+    await _set_markup_by_id(
+        context.bot, gid, card['notice'],
+        _card_keyboard(card['id'], edit['original'], arranged=False, data=data))
     await msg.reply_text(f'已更新金额为：{amount}')
     return True
 
@@ -1498,10 +1542,7 @@ async def record_card_only(update, context):
             await db.commit()
             await _archive_card(db, bid, gid, data, {
                 'photo_file_id': card.get('photo_file_id'), 'photo_type': card.get('photo_type')})
-        try:
-            await _edit_query_card(query, _card_text(data) + '\n\n已录入，可在排卡时选择', reply_markup=None)
-        except TelegramError:
-            pass
+        await _set_query_markup(query, None)
         await query.answer('已录入，可在排卡时选择')
 
 
@@ -1684,16 +1725,12 @@ async def _mark_card_withdrawn(db, bot, bid, request, pair):
     await db.commit()
     pair_id = card.get('id') or pair['id']
     if card.get('notice'):
-        await _edit_notice_full(
-            bot, a_gid, card['notice'], _card_text(data, arranged=True),
-            _card_keyboard(pair_id, original_id, arranged=True),
-            media=card.get('notice_media'))
+        await _set_markup_by_id(bot, a_gid, card['notice'],
+                                _card_keyboard(pair_id, original_id, arranged=True, data=data, withdrawn=True))
     if card.get('note'):
-        note_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
-            '📝 备注', callback_data=f'yamcardnote:{pair_id}:{original_id}')]])
-        await _edit_notice_full(
-            bot, b_gid, card['note'], _card_text(data, arranged=True, b_group=True),
-            note_markup, media=card.get('note_media'))
+        await _set_markup_by_id(bot, b_gid, card['note'],
+                                _b_note_keyboard(pair_id, original_id, data, withdrawn=True))
+    await _refresh_day_lists(bot, db, bid, a_gid)
     return True
 
 
@@ -1794,31 +1831,57 @@ async def _arranged_today(db, bid, gid, now=None):
 
 
 def _arranged_today_text(start, end, items) -> str:
-    from datetime import datetime
-    tz = start.tzinfo
+    """Single concise 当日排卡 list."""
     if not items:
         return '当日暂无排卡记录（19:00 日切）。'
-    lines = [
-        '当日排卡（19:00日切）',
-        f"统计区间：{start.strftime('%m-%d %H:%M')} ～ {end.strftime('%m-%d %H:%M')}",
-        f'共 {len(items)} 张',
-        '',
-    ]
+    lines = ['当日排卡（19:00日切）']
     for i, item in enumerate(items, 1):
         data = item['data']
-        parts = [data.get('姓名') or '未命名']
-        bank = _card_bank(data)
-        if bank:
-            parts.append(bank)
-        parts.append(data.get('金额') or '—')
-        parts.append('下卡🚫' if item['withdrawn'] else '✅已排')
-        parts.append(datetime.fromtimestamp(item['ts'], tz).strftime('%H:%M'))
-        lines.append(f'{i}. ' + '｜'.join(parts))
+        line = f"{i}. {data.get('姓名') or '未命名'}  {data.get('金额') or '—'}"
+        if data.get('优先') and not item['withdrawn']:
+            line += PRIORITY_SUFFIX
+        if item['withdrawn']:
+            line += f'  {WITHDRAWN_REMARK}'
+        lines.append(line)
     return '\n'.join(lines)
 
 
+def _day_list_keyboard(pair_id, items):
+    rows = []
+    for i, item in enumerate(items, 1):
+        oid = item['original']
+        if item['withdrawn']:
+            rows.append([InlineKeyboardButton(f'{i}.🚫已下卡', callback_data='yamcardnoop')])
+            continue
+        rows.append([
+            InlineKeyboardButton(f'{i}.优先派单', callback_data=f'yamdayprio:{pair_id}:{oid}'),
+            InlineKeyboardButton(f'{i}.改备注金额', callback_data=f'yamdaynote:{pair_id}:{oid}'),
+            InlineKeyboardButton(f'{i}.撤卡', callback_data=f'yamdaywd:{pair_id}:{oid}'),
+        ])
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+def _day_lists_key(bid, gid):
+    return _key(bid, 'day_lists', gid)
+
+
+async def _refresh_day_lists(bot, db, bid, gid):
+    """Re-render stored 当日排卡 list messages for the current business day."""
+    ids = await _read(db, _day_lists_key(bid, gid))
+    if not isinstance(ids, list) or not ids:
+        return
+    pair = await _active_pair(db, bid, gid)
+    if not pair:
+        return
+    _, _, items = await _arranged_today(db, bid, gid)
+    text = _arranged_today_text(None, None, items)
+    markup = _day_list_keyboard(pair['id'], items)
+    for mid in ids[-10:]:
+        await _edit_notice_full(bot, gid, mid, text, markup, media=None)
+
+
 async def show_arranged_today(update, context):
-    """当日排卡: list cards arranged in the current 19:00 business-day window."""
+    """当日排卡: one concise list of cards arranged in the current 19:00 business-day window."""
     if not _group(update):
         return
     msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
@@ -1828,4 +1891,317 @@ async def show_arranged_today(update, context):
         if not await is_operator(uid, gid, db):
             return await msg.reply_text('只有授权操作人可以查看当日排卡。')
         start, end, items = await _arranged_today(db, bid, gid)
-    await msg.reply_text(_arranged_today_text(start, end, items))
+        pair = await _active_pair(db, bid, gid)
+        markup = _day_list_keyboard(pair['id'], items) if pair else None
+        sent = await msg.reply_text(_arranged_today_text(start, end, items), reply_markup=markup)
+        if items and sent is not None and getattr(sent, 'message_id', None):
+            ids = await _read(db, _day_lists_key(bid, gid))
+            ids = list(ids) if isinstance(ids, list) else []
+            ids.append(sent.message_id)
+            await _write(db, _day_lists_key(bid, gid), ids[-10:])
+            await db.commit()
+
+
+async def _withdraw_card_callback(update, context, confirm: bool):
+    """A-group 确认撤卡 / 取消 on the anti-misclick prompt."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    if not _group(update) or getattr(getattr(query.message, 'from_user', None), 'id', None) != context.bot.id:
+        return await query.answer('仅限本群成员操作。', show_alert=True)
+    gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
+    if _is_b_group(gid):
+        return await query.answer(A_GROUP_ONLY_TEXT, show_alert=True)
+    try:
+        member = await context.bot.get_chat_member(gid, uid)
+    except TelegramError:
+        return await query.answer('无法核实成员身份。', show_alert=True)
+    if member.status not in ('member', 'administrator', 'creator') and not (
+            member.status == 'restricted' and getattr(member, 'is_member', False)):
+        return await query.answer('仅限本群成员操作。', show_alert=True)
+    try:
+        _, pair_id, original_id = query.data.split(':')
+        original_id = int(original_id)
+    except (ValueError, AttributeError):
+        return await query.answer('卡片无效。', show_alert=True)
+    async with asynccontextmanager(get_db)() as db:
+        pair = await _active_pair(db, bid, gid)
+        if not pair or pair['id'] != pair_id:
+            return await query.answer('双群同步未开启。', show_alert=True)
+        key = _key(bid, 'card', gid, original_id)
+        card = await _read(db, key)
+        if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
+            return await query.answer('卡片关联失效。', show_alert=True)
+        if not card.get('arranged'):
+            return await query.answer('该卡片未排。', show_alert=True)
+        if card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'):
+            return await query.answer('🚫已下卡')
+        if not confirm:
+            await _set_query_markup(
+                query, _card_keyboard(pair_id, original_id, arranged=True, data=card.get('data') or {}))
+            return await query.answer('已取消撤卡。')
+        request = {'source': gid, 'original': original_id, 'peer': pair['peer']}
+        await _mark_card_withdrawn(db, context.bot, bid, request, pair)
+        # Notify B group without requiring B to confirm.
+        if card.get('note'):
+            try:
+                await context.bot.send_message(
+                    chat_id=pair['peer'], text='🚫 已下卡',
+                    reply_to_message_id=card['note'], allow_sending_without_reply=True)
+            except TelegramError:
+                pass
+    await query.answer('🚫已下卡')
+
+
+async def confirm_withdraw_card(update, context):
+    await _withdraw_card_callback(update, context, True)
+
+
+async def cancel_withdraw_card(update, context):
+    await _withdraw_card_callback(update, context, False)
+
+
+async def _day_item_for(db, bid, gid, original_id):
+    """Build the 当日排卡 item for one card (index unknown -> 0)."""
+    card = await _read(db, _key(bid, 'card', gid, original_id))
+    if not isinstance(card, dict):
+        return None, None
+    withdrawn = bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'))
+    if not withdrawn:
+        _, _, items = await _arranged_today(db, bid, gid)
+        withdrawn = any(i['original'] == original_id and i['withdrawn'] for i in items)
+    ts = card.get('arranged_at')
+    if not ts:
+        link = await db.scalar(select(SystemConfig).where(
+            SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+        ts = _db_utc_epoch(link.created_at) if link is not None else time.time()
+    return card, {'original': original_id, 'ts': ts, 'data': card.get('data') or {}, 'withdrawn': withdrawn}
+
+
+async def _refresh_day_messages(bot, db, bid, gid, original_id, confirm=False):
+    """Re-render every 当日排卡 message posted for this card."""
+    card, item = await _day_item_for(db, bid, gid, original_id)
+    if not card:
+        return
+    pair_id = card.get('id')
+    for entry in card.get('day_msgs') or []:
+        mid = entry.get('id') if isinstance(entry, dict) else entry
+        index = entry.get('index', '') if isinstance(entry, dict) else ''
+        if confirm:
+            text = _day_card_text(index, item) + '\n\n确认撤卡？'
+            markup = InlineKeyboardMarkup([[
+                InlineKeyboardButton('确认撤卡', callback_data=f'yamdaywdok:{pair_id}:{original_id}'),
+                InlineKeyboardButton('取消', callback_data=f'yamdaywdno:{pair_id}:{original_id}'),
+            ]])
+        else:
+            text = _day_card_text(index, item)
+            markup = _day_card_keyboard(pair_id, original_id, item['withdrawn'])
+        await _edit_notice_full(bot, gid, mid, text, markup, media=None)
+
+
+def _day_note_key(bid, gid, uid):
+    return _key(bid, 'day_note_edit', gid, uid)
+
+
+async def _day_callback_card(update, context, db):
+    query = update.callback_query
+    ids = await _callback_guard(update, context, db)
+    if not ids:
+        return None
+    gid, bid, uid = ids
+    try:
+        _, pair_id, original_id = query.data.split(':')
+        original_id = int(original_id)
+    except (ValueError, AttributeError):
+        await query.answer('卡片无效。', show_alert=True)
+        return None
+    pair = await _active_pair(db, bid, gid)
+    if not pair or pair['id'] != pair_id:
+        await query.answer('双群同步未开启。', show_alert=True)
+        return None
+    card = await _read(db, _key(bid, 'card', gid, original_id))
+    if not isinstance(card, dict) or not card.get('arranged'):
+        await query.answer('卡片关联失效。', show_alert=True)
+        return None
+    return gid, bid, uid, pair, original_id, card
+
+
+async def edit_day_remark(update, context):
+    """✏️修改备注 on a 当日排卡 card message."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_callback_card(update, context, db)
+        if not got:
+            return
+        gid, bid, uid, pair, original_id, card = got
+        await _write(db, _day_note_key(bid, gid, uid), {
+            'original': original_id, 'day_msg': query.message.message_id,
+            'expires': time.time() + CARD_PENDING_TTL})
+        await db.commit()
+        current = (card.get('data') or {}).get('金额') or '—'
+    try:
+        await context.bot.send_message(
+            chat_id=gid, reply_to_message_id=query.message.message_id, allow_sending_without_reply=True,
+            text=f'请发送新的备注金额（如 20000、5万、10万内、2-3万）（当前：{current}）。30 分钟内有效。')
+    except TelegramError:
+        pass
+    await query.answer()
+
+
+def _parse_remark_amount(text):
+    """改备注金额: only 「X万内」 amounts. 5 / 5万 / 5万内 / 2.5万内 -> 5万内 / 2.5万内.
+
+    Pure numbers >= 1000 (e.g. 20000), ranges and arbitrary text are rejected.
+    Returns (value or None, priority_suffix_typed).
+    """
+    s = (text or '').strip()
+    priority = False
+    suffix = PRIORITY_SUFFIX.strip()
+    if s.endswith(suffix):
+        priority = True
+        s = s[:-len(suffix)].strip()
+    s = re.sub(r'^(?:备注|金额)\s*[:：]?\s*', '', s).strip()
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(万|萬|w|W)?\s*(内|以内)?', s)
+    if not m:
+        return None, priority
+    num, unit, inner = m.groups()
+    try:
+        v = float(num)
+    except ValueError:
+        return None, priority
+    if v <= 0:
+        return None, priority
+    if not unit and not inner and v >= 1000:
+        return None, priority  # e.g. 20000 is not a remark amount
+    if '.' in num:
+        num = num.rstrip('0').rstrip('.')
+    return f'{num}万内', priority
+
+
+async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
+    text = (getattr(msg, 'text', None) or getattr(msg, 'caption', None) or '').strip()
+    if not text or text in ('排卡', '撤卡', '同步', '删卡', '当日排卡', '卡资料'):
+        return False
+    card_key = _key(bid, 'card', gid, edit['original'])
+    card = await _read(db, card_key)
+    if not isinstance(card, dict):
+        await _write(db, key, None)
+        await db.commit()
+        return True
+    value, typed_priority = _parse_remark_amount(text)
+    if not value:
+        # Reject: keep the edit state active so a valid amount can be sent right away.
+        await msg.reply_text('备注金额请使用「X万内」格式（如 5万内、10万内）')
+        return True
+    if typed_priority:
+        card['data'] = dict(card.get('data') or {}, 优先=True)
+    data = dict(card.get('data') or {})
+    data['金额'] = value
+    card['data'] = data
+    await _write(db, card_key, card)
+    await _update_archive_amount(db, bid, gid, data)
+    await _write(db, key, None)
+    await db.commit()
+    await _set_card_remark(db, context, bid, gid, edit['original'], card, value)
+    await msg.reply_text(f'已更新备注为：{value}')
+    return True
+
+
+async def day_withdraw_prompt(update, context):
+    """⛔️撤卡 on a 当日排卡 message: show 确认撤卡？ / [确认撤卡] [取消]."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_callback_card(update, context, db)
+        if not got:
+            return
+        gid, bid, uid, pair, original_id, card = got
+        if card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'):
+            return await query.answer('🚫已下卡')
+        _, _, items = await _arranged_today(db, bid, gid)
+        name = (card.get('data') or {}).get('姓名') or '未命名'
+        markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton('确认撤卡', callback_data=f'yamdaywdok:{pair["id"]}:{original_id}'),
+            InlineKeyboardButton('取消', callback_data=f'yamdaywdno:{pair["id"]}:{original_id}'),
+        ]])
+        try:
+            await query.edit_message_text(
+                _arranged_today_text(None, None, items) + f'\n\n确认撤卡？{name}', reply_markup=markup)
+        except TelegramError:
+            pass
+    await query.answer('确认撤卡？')
+
+
+async def _day_withdraw_decide(update, context, confirm):
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_callback_card(update, context, db)
+        if not got:
+            return
+        gid, bid, uid, pair, original_id, card = got
+        if confirm and not (card.get('withdrawn') or (card.get('data') or {}).get('withdrawn')):
+            await _mark_card_withdrawn(db, context.bot, bid,
+                                       {'source': gid, 'original': original_id, 'peer': pair['peer']}, pair)
+            if card.get('note'):
+                try:
+                    await context.bot.send_message(
+                        chat_id=pair['peer'], text='🚫 已下卡',
+                        reply_to_message_id=card['note'], allow_sending_without_reply=True)
+                except TelegramError:
+                    pass
+        await _refresh_day_lists(context.bot, db, bid, gid)
+    await query.answer('🚫已下卡' if confirm else '已取消撤卡。')
+
+
+async def confirm_day_withdraw(update, context):
+    await _day_withdraw_decide(update, context, True)
+
+
+async def cancel_day_withdraw(update, context):
+    await _day_withdraw_decide(update, context, False)
+
+
+async def _set_card_remark(db, context, bid, gid, original_id, card, value):
+    """Set a card's remark/amount and propagate to A master card, B button and 当日排卡 lists."""
+    data = dict(card.get('data') or {})
+    data['金额'] = value
+    card['data'] = data
+    await _write(db, _key(bid, 'card', gid, original_id), card)
+    await _update_archive_amount(db, bid, gid, data)
+    await db.commit()
+    withdrawn = bool(card.get('withdrawn') or data.get('withdrawn'))
+    pair_id = card.get('id')
+    if card.get('notice'):
+        await _set_markup_by_id(
+            context.bot, gid, card['notice'],
+            _card_keyboard(pair_id, original_id, arranged=bool(card.get('arranged')), data=data,
+                           withdrawn=withdrawn))
+    if card.get('note') and card.get('peer'):
+        await _set_markup_by_id(
+            context.bot, card['peer'], card['note'],
+            _b_note_keyboard(pair_id, original_id, data, withdrawn=withdrawn))
+    await _refresh_day_lists(context.bot, db, bid, gid)
+
+
+async def day_priority(update, context):
+    """[N.优先派单]: one tap sets the card remark to 优先派单."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_callback_card(update, context, db)
+        if not got:
+            return
+        gid, bid, uid, pair, original_id, card = got
+        if card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'):
+            return await query.answer('🚫已下卡', show_alert=True)
+        data = dict(card.get('data') or {})
+        data['优先'] = True  # idempotent: suffix appended once by _remark_label
+        card['data'] = data
+        await _set_card_remark(db, context, bid, gid, original_id, card, data.get('金额') or '')
+    await query.answer('已设为优先派单')

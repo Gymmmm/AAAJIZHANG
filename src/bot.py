@@ -117,6 +117,13 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.edit_saved_amount, pattern=r'^yamcardedit:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_pause, pattern=r'^yampause:[0-9a-f]{24}$'))
         application.add_handler(CallbackQueryHandler(group_sync.request_pause_button, pattern=r'^yampausereq:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_withdraw_card, pattern=r'^yamcardwdok:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_withdraw_card, pattern=r'^yamcardwdno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.edit_day_remark, pattern=r'^yamdaynote:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_priority, pattern=r'^yamdayprio:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_withdraw_prompt, pattern=r'^yamdaywd:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_day_withdraw, pattern=r'^yamdaywdok:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_day_withdraw, pattern=r'^yamdaywdno:[0-9a-f]{24}:\d+$'))
         # Card info collection after 排卡
         application.add_handler(MessageHandler(
             filters.ChatType.GROUPS & (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,
