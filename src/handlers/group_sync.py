@@ -633,8 +633,8 @@ def _looks_like_amount_attempt(text: str) -> bool:
 
 # ---------- Card archive (卡资料) and saved-identity quick select ----------
 
-CARD_A_GROUP_ID = -5126602361  # A 群：发卡 / 排卡
-CARD_B_GROUP_ID = -4901575022  # B 群：只接收备注
+CARD_A_GROUP_ID = -4901575022  # A 群：发卡 / 排卡（表弟发财群）
+CARD_B_GROUP_ID = -5126602361  # B 群：只接收备注，发「排卡」提示「仅限 A 群操作」
 A_GROUP_ONLY_TEXT = '仅限 A 群操作'
 
 

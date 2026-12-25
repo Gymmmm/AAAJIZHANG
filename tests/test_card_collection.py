@@ -596,25 +596,25 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
 
     # A/B restriction
     async def test_b_group_paika_blocked_and_a_group_allowed(self):
-        m = await self.call_in(group_sync.start_collect_card, -4901575022, '排卡')
+        m = await self.call_in(group_sync.start_collect_card, -5126602361, '排卡')
         self.assertEqual(m.reply_text.call_args.args[0], '仅限 A 群操作')
         async with self.sessions() as db:
-            self.assertIsNone(await group_sync._read(db, 'group_sync:900:card_pending:-4901575022:100'))
+            self.assertIsNone(await group_sync._read(db, 'group_sync:900:card_pending:-5126602361:100'))
         # pair A group with B so A can issue
-        u = await self.call_in(group_sync.manage_sync, -5126602361, '绑定群组')
+        u = await self.call_in(group_sync.manage_sync, -4901575022, '绑定群组')
         code = re.search(r'[0-9A-F]{12}', u.reply_text.call_args.args[0]).group()
-        await self.call_in(group_sync.manage_sync, -4901575022, '绑定群组 ' + code)
-        m = await self.call_in(group_sync.start_collect_card, -5126602361, '排卡')
+        await self.call_in(group_sync.manage_sync, -5126602361, '绑定群组 ' + code)
+        m = await self.call_in(group_sync.start_collect_card, -4901575022, '排卡')
         self.assertIn('请发送发卡信息', m.reply_text.call_args.args[0])
         async with self.sessions() as db:
-            self.assertIsNotNone(await group_sync._read(db, 'group_sync:900:card_pending:-5126602361:100'))
+            self.assertIsNotNone(await group_sync._read(db, 'group_sync:900:card_pending:-4901575022:100'))
 
     async def test_b_group_callbacks_blocked(self):
         for data, handler in (('yamcardsel:0', group_sync.select_saved_identity),
                               ('yamcardok:0', group_sync.confirm_saved_identity),
                               ('yamcardedit:0', group_sync.edit_saved_amount),
                               ('yamcardnew', group_sync.new_card_entry)):
-            upd, q = self.cb(data, gid=-4901575022)
+            upd, q = self.cb(data, gid=-5126602361)
             await handler(upd, self.ctx)
             self.assertEqual(q.answer.call_args.args[0], '仅限 A 群操作', data)
         self.assertEqual(self.card_notices(), [])
