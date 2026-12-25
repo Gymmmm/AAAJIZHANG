@@ -100,12 +100,13 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^同步$'), group_sync.sync_message))
         application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
         application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
+        application.add_handler(MessageHandler(filters.Regex(r'^排卡$'), group_sync.start_collect_card))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_pause, pattern=r'^yampause:[0-9a-f]{24}$'))
         application.add_handler(CallbackQueryHandler(group_sync.request_pause_button, pattern=r'^yampausereq:[0-9a-f]{24}:\d+$'))
-        # Card issuance: detect card info and arrange
+        # Card info collection after 排卡
         application.add_handler(MessageHandler(
             filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,
-            group_sync.maybe_create_card), group=-5)
+            group_sync.collect_card_info), group=-5)
         application.add_handler(CallbackQueryHandler(group_sync.arrange_card, pattern=r'^yamcardarr:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(lambda u, c: u.callback_query.answer() if u.callback_query else None, pattern=r'^yamcardnoop$'))
         # 基础命令
