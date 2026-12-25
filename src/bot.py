@@ -121,9 +121,18 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.cancel_withdraw_card, pattern=r'^yamcardwdno:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.edit_day_remark, pattern=r'^yamdaynote:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_priority, pattern=r'^yamdayprio:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_withdrawn_noop, pattern=r'^yamdaydown:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_withdraw_prompt, pattern=r'^yamdaywd:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_day_withdraw, pattern=r'^yamdaywdok:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_day_withdraw, pattern=r'^yamdaywdno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_page, pattern=r'^yamdaypage:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_priority_confirm, pattern=r'^yamdaypriook:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_priority_cancel, pattern=r'^yamdaypriono:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.master_priority_prompt, pattern=r'^yamcardprio:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.master_priority_confirm, pattern=r'^yamcardpriook:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.master_priority_cancel, pattern=r'^yamcardpriono:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.master_remark_edit, pattern=r'^yamcardrmk:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.card_withdrawn_noop, pattern=r'^yamcarddown$'))
         # Card info collection after 排卡
         application.add_handler(MessageHandler(
             filters.ChatType.GROUPS & (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,
