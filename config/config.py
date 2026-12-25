@@ -2,7 +2,7 @@
 配置管理模块
 """
 import os
-from typing import Optional
+from typing import List, Optional
 from dotenv import load_dotenv
 
 # 加载环境变量
@@ -22,6 +22,9 @@ class Config:
 
     # 管理员配置
     SUPER_ADMIN_ID: int = int(os.getenv("SUPER_ADMIN_ID", "0"))
+
+    # 机器人管理员列表：始终包含 SUPER_ADMIN_ID，另加环境变量 ADMIN_IDS（逗号分隔）
+    ADMIN_IDS: List[int] = []
 
     # 默认设置
     DEFAULT_CURRENCY: str = os.getenv("DEFAULT_CURRENCY", "USDT")
@@ -50,6 +53,26 @@ class Config:
         if not cls.BOT_TOKEN:
             raise ValueError("BOT_TOKEN is required")
         return True
+
+
+def _parse_admin_ids() -> List[int]:
+    ids: List[int] = []
+    if Config.SUPER_ADMIN_ID:
+        ids.append(Config.SUPER_ADMIN_ID)
+    for part in os.getenv("ADMIN_IDS", "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            value = int(part)
+        except ValueError:
+            continue
+        if value and value not in ids:
+            ids.append(value)
+    return ids
+
+
+Config.ADMIN_IDS = _parse_admin_ids()
 
 
 # 创建全局配置实例

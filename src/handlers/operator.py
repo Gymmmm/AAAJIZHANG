@@ -13,11 +13,18 @@ from telegram.error import TelegramError
 
 permission_bot = None
 
+
+def is_bot_admin(user_id: int) -> bool:
+    """机器人所有者或 ADMIN_IDS 中配置的管理员"""
+    if user_id is None:
+        return False
+    return user_id == config.SUPER_ADMIN_ID or user_id in getattr(config, "ADMIN_IDS", [])
+
 async def require_manager(update, context):
     """Only the configured owner or Telegram group administrators manage access."""
     if not update.effective_user or not update.effective_chat:
         return False
-    if update.effective_user.id == config.SUPER_ADMIN_ID:
+    if is_bot_admin(update.effective_user.id):
         return True
     if update.effective_chat.type in ("group", "supergroup"):
         member = await context.bot.get_chat_member(update.effective_chat.id, update.effective_user.id)
@@ -29,7 +36,7 @@ async def require_manager(update, context):
 
 async def is_operator(user_id: int, group_id: int, db) -> bool:
     """检查用户是否为操作人"""
-    if user_id == config.SUPER_ADMIN_ID:
+    if is_bot_admin(user_id):
         return True
 
     if permission_bot and group_id < 0:
@@ -76,7 +83,7 @@ async def is_operator(user_id: int, group_id: int, db) -> bool:
 async def _change_operator(update, context, remove=False, globally=False):
     import re
     if globally:
-        if update.effective_user.id != config.SUPER_ADMIN_ID:
+        if not is_bot_admin(update.effective_user.id):
             await update.message.reply_text('❌ 只有机器人所有者可以管理全局操作人。')
             return
     elif not await require_manager(update, context):
