@@ -188,10 +188,10 @@ async def request_pause(update, context):
             if old:
                 return await msg.reply_text('已收到停止确认。' if old['confirmed'] else '暂停通知已发送，等待停止确认。')
         ident = secrets.token_hex(12)
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认已停止', callback_data='yampause:' + ident)]])
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认下卡', callback_data='yampause:' + ident)]])
         try:
             notice = await context.bot.send_message(
-                chat_id=pair['peer'], text='🛑 暂停通知\n请停止相关操作，实际停止后点击确认。',
+                chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击确认',
                 reply_to_message_id=mapped['message'], allow_sending_without_reply=False,
                 reply_markup=keyboard)
         except TelegramError:
