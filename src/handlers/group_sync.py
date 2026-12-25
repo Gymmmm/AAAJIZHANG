@@ -2613,7 +2613,8 @@ def _arranged_today_text(start, end, items, page=0) -> str:
     offset = page * DAY_PAGE_SIZE
     for i, item in enumerate(items[offset:offset + DAY_PAGE_SIZE], offset + 1):
         data = item['data']
-        line = f"{i}. {data.get('姓名') or '未命名'}  {data.get('金额') or '—'}"
+        parts = [data.get('姓名') or '未命名', _card_bank(data), data.get('金额') or '']
+        line = f"{i}. " + ' '.join(str(p).strip() for p in parts if str(p or '').strip())
         if data.get('优先') and not item['withdrawn']:
             line += ' 🌟 优先'
         if item['withdrawn']:
