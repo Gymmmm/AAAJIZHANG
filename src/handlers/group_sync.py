@@ -1,5 +1,6 @@
 """Explicit, opt-in cross-group message/reply linking. No message deletion or ledger writes."""
 import asyncio
+import html
 import json
 import logging
 import re
@@ -13,6 +14,12 @@ from ..models import SystemConfig, get_db
 from .operator import require_manager, is_operator, is_bot_admin
 
 logger = logging.getLogger(__name__)
+HTML = 'HTML'
+
+
+def _h(value) -> str:
+    """Escape dynamic text for parse_mode=HTML."""
+    return html.escape(str(value if value is not None else ''), quote=False)
 
 PAIR_TTL = 600
 CARD_PENDING_TTL = 1800  # 30 minutes; refreshed on every partial submission
@@ -200,7 +207,7 @@ async def _send_pause(context, gid, original_id, expected_pair=None, source_noti
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认撤卡', callback_data='yampause:' + ident)]])
         try:
             notice = await context.bot.send_message(
-                chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击确认',
+                chat_id=pair['peer'], text=WITHDRAW_NOTICE_HTML, parse_mode=HTML,
                 reply_to_message_id=mapped['message'], allow_sending_without_reply=False,
                 reply_markup=keyboard)
         except TelegramError:
@@ -245,7 +252,8 @@ async def _send_one_withdraw_reminder(bot, bid, ident) -> bool:
         try:
             sent = await bot.send_message(
                 chat_id=req['peer'],
-                text=f'⏰ 撤卡催办（第 {count} 次）：请确认下卡',
+                text=f'<b>⏰ 撤卡确认提醒（第 {count} 次）</b>\n该卡尚未确认撤卡，请及时处理。',
+                parse_mode=HTML,
                 reply_to_message_id=reply_to,
                 allow_sending_without_reply=True,
                 reply_markup=keyboard,
@@ -362,7 +370,7 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认撤卡', callback_data='yampause:' + ident)]])
         try:
             notice = await context.bot.send_message(
-                chat_id=pair['peer'], text='🛑 撤卡通知\n请求撤卡，确认下卡请点击确认',
+                chat_id=pair['peer'], text=WITHDRAW_NOTICE_HTML, parse_mode=HTML,
                 reply_to_message_id=mapped['message'], allow_sending_without_reply=False,
                 reply_markup=keyboard)
         except TelegramError:
@@ -388,7 +396,7 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
             # Tell the requesting A group under its master card (card body untouched).
             try:
                 a_notice = await context.bot.send_message(
-                    chat_id=gid, text=WITHDRAW_SENT_TEXT,
+                    chat_id=gid, text=WITHDRAW_SENT_HTML, parse_mode=HTML,
                     reply_to_message_id=reply_to, allow_sending_without_reply=True)
                 if a_notice is not None and getattr(a_notice, 'message_id', None):
                     req = await _read(db, _key(bid, 'pause', ident))
@@ -482,14 +490,14 @@ async def confirm_pause(update, context):
             return await query.answer('仅限本群成员确认。', show_alert=True)
         pending_correction = bool(request.get('pending_correction'))
         feedback = (
-            '✅ 已收到停止确认。可以下卡，请重新发送卡信息、身份证照片和金额完成纠错重录。'
-            if pending_correction else '✅ 已收到停止确认。可以下卡'
+            '<b>✅ 已收到停止确认</b>\n可以下卡，请重新发送卡信息、身份证照片和金额完成纠错重录。'
+            if pending_correction else '<b>✅ 已收到停止确认</b>\n可以下卡。'
         )
         edited = False
         if request.get('a_notice') and not pending_correction:
             try:
                 await context.bot.edit_message_text(
-                    chat_id=request['source'], message_id=request['a_notice'], text=feedback)
+                    chat_id=request['source'], message_id=request['a_notice'], text=feedback, parse_mode=HTML)
                 edited = True
             except TelegramError:
                 edited = False
@@ -500,7 +508,7 @@ async def confirm_pause(update, context):
                 reply_to = src_card['notice']
             try:
                 await context.bot.send_message(
-                    chat_id=request['source'], text=feedback,
+                    chat_id=request['source'], text=feedback, parse_mode=HTML,
                     reply_to_message_id=reply_to, allow_sending_without_reply=pending_correction)
             except TelegramError:
                 return await query.answer('反馈未送达，请人工联系或重试。', show_alert=True)
@@ -528,7 +536,7 @@ async def confirm_pause(update, context):
             except TelegramError:
                 pass
         try:
-            await query.edit_message_text('✅ 已记录停止确认，并反馈请求方。')
+            await query.edit_message_text('<b>✅ 已记录停止确认</b>\n已通知请求方。', parse_mode=HTML)
         except TelegramError:
             pass
         for mid in valid_msgs:
@@ -785,6 +793,8 @@ def _b_note_keyboard(pair_id, original_id, data, withdrawn=False):
 WITHDRAWN_REMARK = '🚫 已下卡'
 VOIDED_REMARK = '🚫 已作废'
 WITHDRAW_SENT_TEXT = '🛑 撤卡通知已发送，等待确认；原消息未删除。'
+WITHDRAW_SENT_HTML = '<b>🛑 撤卡通知已发送</b>\n等待 B 群确认，原消息未删除。'
+WITHDRAW_NOTICE_HTML = '<b>🛑 撤卡通知</b>\n请求撤卡，确认下卡请点击下方按钮。'
 
 
 def _b_remark(data: dict) -> str:
@@ -983,8 +993,8 @@ def _missing(pending: dict, photo_ok: bool):
 
 
 def _missing_text(missing) -> str:
-    return ('还缺少：' + '、'.join(missing)
-            + '，请继续发送补齐后再生成卡片。'
+    return ('<b>还缺少：' + '、'.join(missing) + '</b>\n'
+            + '请继续发送补齐后再生成卡片。'
             + ('\n金额可写「金额：xxx」或单独发送数字。' if '金额' in missing else '')
             + '\n30 分钟内有效。')
 
@@ -1154,7 +1164,7 @@ async def _archive_scope(update, context, db, callback=False):
         await msg.reply_text(A_GROUP_ONLY_TEXT)
         return None
     if not await is_operator(uid, gid, db):
-        await msg.reply_text('只有授权操作人可以查看卡资料。')
+        await msg.reply_text('<b>无法查看卡资料</b>\n只有授权操作人可以查看卡资料。', parse_mode=HTML)
         return None
     return gid, gid, bid, uid, False
 
@@ -1285,8 +1295,8 @@ def _archive_list_keyboard(items):
 
 def _archive_list_text(items) -> str:
     if not items:
-        return '📇 本群暂无卡资料。\n点击「➕ 新增」录入新卡。'
-    return f'📇 本群卡资料（共 {len(items)} 条，最新在前）\n点击查看详情。'
+        return '<b>📇 卡资料</b>\n\n暂无卡资料，点击「➕ 新增」录入新卡。'
+    return f'<b>📇 卡资料</b>（共 {len(items)} 条）\n\n最新在前，点击姓名查看详情。'
 
 
 def _archive_detail_keyboard(index, item, private=False):
@@ -1305,20 +1315,18 @@ def _archive_detail_keyboard(index, item, private=False):
 
 def _identity_detail_text(item) -> str:
     lines = [
-        '📇 卡资料',
+        '<b>📇 卡资料详情</b>',
         '',
-        f"姓名：{item.get('姓名') or '—'}",
+        f"姓名：{_h(item.get('姓名') or '—')}",
     ]
-    bank = _card_bank(item)
-    if bank:
-        lines.append(f"银行：{bank}")
     lines += [
-        f"卡号：{item.get('卡号') or '—'}",
-        f"开户行：{item.get('开户行') or '—'}",
-        f"金额：{item.get('金额') or '—'}",
+        f"银行：{_h(_card_bank(item) or '—')}",
+        f"卡号：{_h(item.get('卡号') or '—')}",
+        f"开户行：{_h(item.get('开户行') or '—')}",
+        f"金额：{_h(item.get('金额') or '—')}",
     ]
     if str(item.get('备注') or '').strip():
-        lines.append(f"备注：{item.get('备注').strip()}")
+        lines.append(f"备注：{_h(item.get('备注').strip())}")
     lines += [
         '身份证：' + ('有' if item.get('photo_file_id') else '无'),
     ]
@@ -1334,7 +1342,7 @@ async def show_card_archive(update, context):
             return
         chat_id, gid, bid, uid, private = scope
         items = await _load_archive(db, bid, gid)
-    await msg.reply_text(_archive_list_text(items), reply_markup=_archive_list_keyboard(items))
+    await msg.reply_text(_archive_list_text(items), reply_markup=_archive_list_keyboard(items), parse_mode=HTML)
 
 
 async def view_card_archive(update, context):
@@ -1355,7 +1363,8 @@ async def view_card_archive(update, context):
         return await query.answer('卡资料已更新，请重新发送「卡资料」。', show_alert=True)
     try:
         await query.edit_message_text(_identity_detail_text(items[index]),
-                                      reply_markup=_archive_detail_keyboard(index, items[index], private))
+                                      reply_markup=_archive_detail_keyboard(index, items[index], private),
+                                      parse_mode=HTML)
     except TelegramError:
         pass
     await query.answer()
@@ -1386,7 +1395,7 @@ async def _archive_callback_item(update, context, db):
 
 async def _edit_query_text(query, text, markup):
     try:
-        await query.edit_message_text(text, reply_markup=markup)
+        await query.edit_message_text(text, reply_markup=markup, parse_mode=HTML)
     except TelegramError:
         pass
 
@@ -1422,7 +1431,7 @@ async def delete_archive_prompt(update, context):
         InlineKeyboardButton('✅ 确认', callback_data=f'yamcarddelok:{index}:{token}'),
         InlineKeyboardButton('❌ 取消', callback_data=f'yamcarddelno:{index}:{token}'),
     ]])
-    await _edit_query_text(query, f'确认删除「{_identity_label(item)}」的卡资料？', markup)
+    await _edit_query_text(query, f'<b>确认删除</b>\n\n确认删除「{_h(_identity_label(item))}」的卡资料？', markup)
     await query.answer('确认删除？')
 
 
@@ -1477,7 +1486,7 @@ async def confirm_archive_delete(update, context):
         await db.commit()
     await _edit_query_text(
         query,
-        f'已删除「{_identity_label(removed)}」的卡资料。\n\n' + _archive_list_text(remaining),
+        f'<b>已删除「{_h(_identity_label(removed))}」的卡资料。</b>\n\n' + _archive_list_text(remaining),
         _archive_list_keyboard(remaining))
     await query.answer('已删除。')
 
@@ -1488,6 +1497,10 @@ def _archive_edit_key(bid, gid, uid):
 
 ARRANGED_EDIT_BLOCKED_TEXT = (
     '该卡已排出去，不可直接修改；如需更改请回复原卡发送「纠错」或先完成撤卡确认后再重录。'
+)
+ARRANGED_EDIT_BLOCKED_HTML = (
+    '<b>该卡已排出去，不可直接修改</b>\n'
+    '如需更改，请回复原卡发送「纠错」，或先完成撤卡确认后再重录。'
 )
 
 
@@ -1582,12 +1595,13 @@ async def edit_archive_prompt(update, context):
     try:
         await context.bot.send_message(
             chat_id=chat_id,
-            text=(f'正在修改「{_identity_label(item)}」的卡资料。\n'
+            text=(f'<b>✏️ 修改「{_h(_identity_label(item))}」的卡资料</b>\n\n'
                   '请直接回复要更新的内容（可发部分或全部：姓名 / 银行 / 卡号 / 开户行、身份证照片，或金额如 10万内）。\n'
                   '30 分钟内有效。'),
             reply_to_message_id=query.message.message_id if query.message else None,
             allow_sending_without_reply=True,
             reply_markup=ForceReply(selective=True),
+            parse_mode=HTML,
         )
     except TelegramError:
         pass
@@ -1613,12 +1627,12 @@ async def _apply_archive_edit(db, context, msg, bid, gid, uid, edit_key, edit) -
     if old is None:
         await _write(db, edit_key, None)
         await db.commit()
-        await msg.reply_text('该卡资料已不存在，请重新打开「卡资料」。')
+        await msg.reply_text('<b>该卡资料已不存在</b>\n请重新打开「卡资料」。', parse_mode=HTML)
         return True
     if await _has_active_arranged_card(db, bid, gid, old):
         await _write(db, edit_key, None)
         await db.commit()
-        await msg.reply_text(ARRANGED_EDIT_BLOCKED_TEXT)
+        await msg.reply_text(ARRANGED_EDIT_BLOCKED_HTML, parse_mode=HTML)
         return True
     updated = dict(old)
     for k in ('姓名', '银行', '卡号', '开户行'):
@@ -1654,8 +1668,9 @@ async def _apply_archive_edit(db, context, msg, bid, gid, uid, edit_key, edit) -
         await _save_id_photo(db, bid, updated, updated['photo_file_id'], updated.get('photo_type'))
     await _write(db, edit_key, None)
     await db.commit()
-    await msg.reply_text('✅ 卡资料已更新：\n\n' + _identity_detail_text(updated),
-                         reply_markup=_archive_detail_keyboard(0, updated, chat_id != gid))
+    await msg.reply_text('<b>✅ 卡资料已更新</b>\n\n' + _identity_detail_text(updated),
+                         reply_markup=_archive_detail_keyboard(0, updated, chat_id != gid),
+                         parse_mode=HTML)
     return True
 
 
@@ -1669,15 +1684,14 @@ def _saved_identity_keyboard(items):
 def _identity_summary_text(item) -> str:
     card = item.get('卡号') or ''
     lines = [
-        '请确认排卡信息：',
-        f"姓名：{item.get('姓名') or '—'}",
+        '<b>💳 请确认排卡信息</b>',
+        '',
+        f"姓名：{_h(item.get('姓名') or '—')}",
     ]
-    bank = _card_bank(item)
-    if bank:
-        lines.append(f"银行：{bank}")
-    lines.append(f"卡号：{card or '—'}")
-    lines.append(f"开户行：{item.get('开户行') or '—'}")
-    lines.append(f"上次金额：{item.get('金额') or '—'}")
+    lines.append(f"银行：{_h(_card_bank(item) or '—')}")
+    lines.append(f"卡号：{_h(card or '—')}")
+    lines.append(f"开户行：{_h(item.get('开户行') or '—')}")
+    lines.append(f"上次金额：{_h(item.get('金额') or '—')}")
     return '\n'.join(lines)
 
 def _confirm_keyboard(index):
@@ -1743,7 +1757,8 @@ async def select_saved_identity(update, context):
             return await query.answer('卡资料已更新，请重新发送「排卡」。', show_alert=True)
         try:
             await query.edit_message_text(_identity_summary_text(items[index]),
-                                          reply_markup=_confirm_keyboard(index))
+                                          reply_markup=_confirm_keyboard(index),
+                                          parse_mode=HTML)
         except TelegramError:
             pass
         await query.answer()
@@ -1781,12 +1796,12 @@ async def new_card_entry(update, context):
     try:
         if private:
             await query.edit_message_text(
-                '请发送卡信息（姓名 / 银行 / 卡号 / 开户行）和身份证照片（图片或文件），金额可选。\n'
-                '补齐后保存到卡资料，30 分钟内有效。')
+                '<b>➕ 新增卡资料</b>\n\n请发送卡信息（姓名 / 银行 / 卡号 / 开户行）和身份证照片（图片或文件），金额可选。\n'
+                '补齐后保存到卡资料，30 分钟内有效。', parse_mode=HTML)
         else:
             await query.edit_message_text(
-                '请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。\n'
-                '三项齐全后才会生成卡片，30 分钟内有效。')
+                '<b>➕ 录入新卡</b>\n\n请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。\n'
+                '三项齐全后才会生成卡片，30 分钟内有效。', parse_mode=HTML)
     except TelegramError:
         pass
     await query.answer()
@@ -1829,7 +1844,7 @@ async def confirm_saved_identity(update, context):
         await _write(db, _key(bid, 'card_pending', gid, uid), pending)
         await db.commit()
         try:
-            await query.edit_message_text(_missing_text(missing))
+            await query.edit_message_text(_missing_text(missing), parse_mode=HTML)
         except TelegramError:
             pass
         await query.answer()
@@ -1858,7 +1873,9 @@ async def edit_saved_amount(update, context):
         last = items[index].get('金额')
         hint = f'（上次金额：{last}）' if last else ''
     try:
-        await query.edit_message_text(f'请发送新的金额{hint}，收到后立即生成卡片。30 分钟内有效。')
+        await query.edit_message_text(
+            f'<b>修改金额</b>\n\n请发送新的金额{_h(hint)}，收到后立即生成卡片。\n30 分钟内有效。',
+            parse_mode=HTML)
     except TelegramError:
         pass
     await query.answer()
@@ -1877,10 +1894,10 @@ async def start_collect_card(update, context):
         if _is_b_group(gid):
             return await msg.reply_text(A_GROUP_ONLY_TEXT)
         if not await is_operator(uid, gid, db):
-            return await msg.reply_text('只有授权操作人可以排卡。')
+            return await msg.reply_text('<b>无法排卡</b>\n只有授权操作人可以排卡。', parse_mode=HTML)
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await msg.reply_text('双群同步未开启，无法排卡。')
+            return await msg.reply_text('<b>无法排卡</b>\n双群同步未开启，无法排卡。', parse_mode=HTML)
         if not msg.reply_to_message:
             saved = await _load_archive(db, bid, gid)
             if saved:
@@ -1889,9 +1906,10 @@ async def start_collect_card(update, context):
                     'data': {}, 'has_photo': False, 'amount': None})
                 await db.commit()
                 return await msg.reply_text(
-                    '请选择已保存的卡资料，或点击「录入新卡」；也可以直接发送新的卡信息 / 身份证照片 / 金额。\n'
+                    '<b>💳 排卡</b>\n\n请选择已保存的卡资料，或点击「录入新卡」；\n'
+                    '也可以直接发送新的卡信息、身份证照片和金额。\n'
                     '30 分钟内有效。',
-                    reply_markup=_saved_identity_keyboard(saved))
+                    reply_markup=_saved_identity_keyboard(saved), parse_mode=HTML)
         pending = {'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                    'data': {}, 'has_photo': False, 'amount': None}
         source_id = msg.message_id
@@ -1907,11 +1925,11 @@ async def start_collect_card(update, context):
         await _write(db, _key(bid, 'card_pending', gid, uid), pending)
         await db.commit()
         if msg.reply_to_message:
-            await msg.reply_text(_missing_text(missing))
+            await msg.reply_text(_missing_text(missing), parse_mode=HTML)
         else:
             await msg.reply_text(
-                '请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。\n'
-                '三项齐全后才会生成卡片，30 分钟内有效。')
+                '<b>💳 排卡</b>\n\n请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。\n'
+                '三项齐全后才会生成卡片，30 分钟内有效。', parse_mode=HTML)
 
 
 async def collect_card_info(update, context):
@@ -1953,13 +1971,13 @@ async def collect_card_info(update, context):
             pending_key, pending = await _find_group_pending(db, bid, gid, exclude_key=own_key)
         if not isinstance(pending, dict):
             if _looks_like_amount_attempt(text) and re.search(r'(?:金额|备注)', text):
-                await msg.reply_text('当前没有进行中的排卡收录，请先发送「排卡」开始收录。')
+                await msg.reply_text('<b>当前没有进行中的排卡收录</b>\n请先发送「排卡」开始收录。', parse_mode=HTML)
             return
         now = time.time()
         expires = pending.get('expires', 0)
         if expires + CARD_PENDING_GRACE < now:
             if _looks_like_amount_attempt(text) and re.search(r'(?:金额|备注)', text):
-                await msg.reply_text('排卡收录已超时，请重新发送「排卡」后再发送资料。')
+                await msg.reply_text('<b>排卡收录已超时</b>\n请重新发送「排卡」后再发送资料。', parse_mode=HTML)
             return
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pending.get('pair'):
@@ -1979,8 +1997,8 @@ async def collect_card_info(update, context):
         pending.pop('_key', None)
         await _write(db, pending_key, pending)
         await db.commit()
-        prefix = '（已恢复之前超时的收录）' if expires < now else ''
-        await msg.reply_text(prefix + _missing_text(missing))
+        prefix = '已恢复之前超时的收录。\n\n' if expires < now else ''
+        await msg.reply_text(prefix + _missing_text(missing), parse_mode=HTML)
 
 
 async def arrange_card(update, context):
@@ -2152,18 +2170,19 @@ async def _update_archive_amount(db, bid, gid, data):
         pass
 
 
-async def _edit_notice_full(bot, chat_id, message_id, text, markup, media=None):
+async def _edit_notice_full(bot, chat_id, message_id, text, markup, media=None, parse_mode=None):
     """Edit caption/text and keyboard of a card notice, media or text."""
+    extra = {'parse_mode': parse_mode} if parse_mode else {}
     if media:
         try:
             return await bot.edit_message_caption(chat_id=chat_id, message_id=message_id,
-                                                  caption=text, reply_markup=markup)
+                                                  caption=text, reply_markup=markup, **extra)
         except TelegramError as exc:
             if 'not modified' in str(exc).lower():
                 return None
     try:
         return await bot.edit_message_text(chat_id=chat_id, message_id=message_id,
-                                           text=text, reply_markup=markup)
+                                           text=text, reply_markup=markup, **extra)
     except TelegramError:
         if not media:
             try:
@@ -2185,7 +2204,7 @@ async def _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
     if not isinstance(card, dict) or card.get('arranged') or card.get('record_only') or card.get('cancelled'):
         await _write(db, edit_key, None)
         await db.commit()
-        await msg.reply_text('该卡片已排、已录入或不存在，金额未修改。')
+        await msg.reply_text('<b>金额未修改</b>\n该卡片已排、已录入或不存在。', parse_mode=HTML)
         return True
     data = dict(card.get('data') or {})
     data['金额'] = amount
@@ -2197,7 +2216,7 @@ async def _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
     await _set_markup_by_id(
         context.bot, gid, card['notice'],
         _card_keyboard(card['id'], edit['original'], arranged=False, data=data))
-    await msg.reply_text(f'已更新金额为：{amount}')
+    await msg.reply_text(f'<b>已更新金额</b>\n{_h(amount)}', parse_mode=HTML)
     return True
 
 
@@ -2237,7 +2256,7 @@ async def edit_card_amount(update, context):
         current = (card.get('data') or {}).get('金额') or '—'
     try:
         await context.bot.send_message(
-            chat_id=gid, text=f'请回复本条消息，发送新的金额（当前：{current}）。\n30 分钟内有效。',
+            chat_id=gid, text=f'<b>修改金额</b>\n\n请回复本条消息，发送新的金额（当前：{_h(current)}）。\n30 分钟内有效。', parse_mode=HTML,
             reply_to_message_id=card['notice'], allow_sending_without_reply=True,
             reply_markup=ForceReply(selective=True))
     except Exception:
@@ -2399,7 +2418,8 @@ def _relay_text(text: str):
     if not amount:
         return None
     region = _relay_region(text)
-    return f'🔔 派单通知\n{region} {amount}' if region else f'🔔 派单通知\n{amount}'
+    body = f'{region} {amount}' if region else f'{amount}'
+    return f'<b>🔔 派单通知</b>\n{_h(body)}'
 
 
 async def relay_b_card_reply(update, context):
@@ -2434,7 +2454,7 @@ async def relay_b_card_reply(update, context):
         try:
             await context.bot.send_message(
                 chat_id=a_gid, text=relay, reply_to_message_id=notice,
-                allow_sending_without_reply=True)
+                allow_sending_without_reply=True, parse_mode=HTML)
         except TelegramError:
             return
         await _write(db, receipt, {'id': pair['id']})
@@ -2600,27 +2620,35 @@ def _clamp_page(page, items) -> int:
     return max(0, min(page, _day_pages(items) - 1))
 
 
+def _day_window_label(start, end) -> str:
+    if start is None or end is None:
+        start, end = _business_window()
+    return (f'{start.month}月{start.day}日 {start:%H:%M} — '
+            f'{end.month}月{end.day}日 {end:%H:%M}')
+
+
 def _arranged_today_text(start, end, items, page=0) -> str:
-    """Concise 当日排卡 list, one page (5 rows) at a time."""
+    """Concise 当日排卡 list (HTML), one page (5 rows) at a time."""
+    head = '<b>📋 当日排卡</b>\n' + _day_window_label(start, end)
     if not items:
-        return '当日暂无排卡记录（19:00 日切）。'
+        return head + '\n\n当日暂无排卡记录。'
     page = _clamp_page(page, items)
     pages = _day_pages(items)
-    header = '当日排卡（19:00日切）'
     if pages > 1:
-        header += f'　第 {page + 1}/{pages} 页'
-    lines = [header]
+        head += f'\n第 {page + 1}/{pages} 页'
+    lines = [head, '']
     offset = page * DAY_PAGE_SIZE
     for i, item in enumerate(items[offset:offset + DAY_PAGE_SIZE], offset + 1):
         data = item['data']
-        parts = [data.get('姓名') or '未命名', _card_bank(data), data.get('金额') or '']
-        line = f"{i}. " + ' '.join(str(p).strip() for p in parts if str(p or '').strip())
+        name = _h(str(data.get('姓名') or '未命名').strip())
+        rest = [str(p).strip() for p in (_card_bank(data), data.get('金额') or '') if str(p or '').strip()]
+        line = f"{i}. <b>{name}</b>" + ''.join(' ' + _h(p) for p in rest)
         if data.get('优先') and not item['withdrawn']:
-            line += ' 🌟 优先'
+            line += ' · 🌟优先'
         if item['withdrawn']:
-            line += f'  {WITHDRAWN_REMARK}'
+            line += ' · 🚫已下卡'
         elif item.get('pending_withdraw'):
-            line += '  ⏳撤卡待确认'
+            line += ' · ⏳撤卡待确认'
         lines.append(line)
     return '\n'.join(lines)
 
@@ -2677,7 +2705,7 @@ async def _refresh_day_lists(bot, db, bid, gid):
     for entry in entries[-10:]:
         page = _clamp_page(entry['page'], items)
         await _edit_notice_full(bot, gid, entry['id'], _arranged_today_text(None, None, items, page),
-                                _day_list_keyboard(pair['id'], items, page), media=None)
+                                _day_list_keyboard(pair['id'], items, page), media=None, parse_mode=HTML)
 
 
 async def show_arranged_today(update, context):
@@ -2689,11 +2717,11 @@ async def show_arranged_today(update, context):
         if _is_b_group(gid):
             return await msg.reply_text(A_GROUP_ONLY_TEXT)
         if not await is_operator(uid, gid, db):
-            return await msg.reply_text('只有授权操作人可以查看当日排卡。')
+            return await msg.reply_text('<b>无法查看当日排卡</b>\n只有授权操作人可以查看当日排卡。', parse_mode=HTML)
         start, end, items = await _arranged_today(db, bid, gid)
         pair = await _active_pair(db, bid, gid)
         markup = _day_list_keyboard(pair['id'], items, 0) if pair else None
-        sent = await msg.reply_text(_arranged_today_text(start, end, items, 0), reply_markup=markup)
+        sent = await msg.reply_text(_arranged_today_text(start, end, items, 0), reply_markup=markup, parse_mode=HTML)
         if items and sent is not None and getattr(sent, 'message_id', None):
             ids = _day_entries(await _read(db, _day_lists_key(bid, gid)))
             ids.append({'id': sent.message_id, 'page': 0})
@@ -2838,7 +2866,7 @@ async def edit_day_remark(update, context):
     try:
         await context.bot.send_message(
             chat_id=gid, reply_to_message_id=query.message.message_id, allow_sending_without_reply=True,
-            text=f'请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{current}\n30 分钟内有效。',
+            text=f'<b>修改备注金额</b>\n\n请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
     except TelegramError:
         pass
@@ -2908,7 +2936,7 @@ async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
         value = str((card.get('data') or {}).get('金额') or '').strip() or '—'
     if not value:
         # Reject: keep the edit state active so a valid amount can be sent right away.
-        await msg.reply_text('备注金额请使用「X万内」格式（如 5万内、10万内）')
+        await msg.reply_text('<b>备注金额格式不正确</b>\n请使用「X万内」格式（如 5万内、10万内）。', parse_mode=HTML)
         return True
     if typed_priority:
         card['data'] = dict(card.get('data') or {}, 优先=True)
@@ -2920,7 +2948,7 @@ async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
     await _write(db, key, None)
     await db.commit()
     await _set_card_remark(db, context, bid, gid, edit['original'], card, value)
-    await msg.reply_text(f'已更新备注为：{value}')
+    await msg.reply_text(f'<b>已更新备注</b>\n{_h(value)}', parse_mode=HTML)
     return True
 
 
@@ -2944,7 +2972,8 @@ async def day_withdraw_prompt(update, context):
         ]])
         try:
             await query.edit_message_text(
-                _arranged_today_text(None, None, items) + f'\n\n确认撤卡？{name}', reply_markup=markup)
+                _arranged_today_text(None, None, items) + f'\n\n<b>确认撤卡？</b>{_h(name)}',
+                reply_markup=markup, parse_mode=HTML)
         except TelegramError:
             pass
     await query.answer('确认撤卡？')
@@ -2965,7 +2994,8 @@ async def _day_withdraw_decide(update, context, confirm):
         page = await _day_page_of(db, bid, gid, query.message.message_id, items)
         try:
             await query.edit_message_text(_arranged_today_text(None, None, items, page),
-                                          reply_markup=_day_list_keyboard(pair['id'], items, page))
+                                          reply_markup=_day_list_keyboard(pair['id'], items, page),
+                                          parse_mode=HTML)
         except TelegramError:
             pass
         withdrawn = bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'))
@@ -3123,7 +3153,7 @@ async def master_remark_edit(update, context):
     try:
         await context.bot.send_message(
             chat_id=gid, reply_to_message_id=card['notice'], allow_sending_without_reply=True,
-            text=f'请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{current}\n30 分钟内有效。',
+            text=f'<b>修改备注金额</b>\n\n请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
     except TelegramError:
         pass
@@ -3147,8 +3177,9 @@ async def day_priority(update, context):
         name = (card.get('data') or {}).get('姓名') or '未命名'
         try:
             await query.edit_message_text(
-                _arranged_today_text(None, None, items, page) + f'\n\n确认优先派单？{name}',
-                reply_markup=_priority_confirm_keyboard(pair['id'], original_id, day=True))
+                _arranged_today_text(None, None, items, page) + f'\n\n<b>确认优先派单？</b>{_h(name)}',
+                reply_markup=_priority_confirm_keyboard(pair['id'], original_id, day=True),
+                parse_mode=HTML)
         except TelegramError:
             pass
     await query.answer('确认优先派单？')
@@ -3181,7 +3212,8 @@ async def _day_priority_decide(update, context, confirm):
         page = await _day_page_of(db, bid, gid, query.message.message_id, items)
         try:
             await query.edit_message_text(_arranged_today_text(None, None, items, page),
-                                          reply_markup=_day_list_keyboard(pair['id'], items, page))
+                                          reply_markup=_day_list_keyboard(pair['id'], items, page),
+                                          parse_mode=HTML)
         except TelegramError:
             pass
     await query.answer('已设为优先派单' if confirm else '已取消。')
@@ -3231,7 +3263,8 @@ async def day_page(update, context):
         await db.commit()
         try:
             await query.edit_message_text(_arranged_today_text(None, None, items, page),
-                                          reply_markup=_day_list_keyboard(pair['id'], items, page))
+                                          reply_markup=_day_list_keyboard(pair['id'], items, page),
+                                          parse_mode=HTML)
         except TelegramError:
             pass
     await query.answer()
@@ -3252,11 +3285,11 @@ async def correct_card(update, context):
         return await msg.reply_text(A_GROUP_ONLY_TEXT)
     target = msg.reply_to_message
     if not target:
-        return await msg.reply_text('请回复需要纠错的原卡消息发送「纠错」。')
+        return await msg.reply_text('<b>请回复原卡消息</b>\n请回复需要纠错的原卡消息发送「纠错」。', parse_mode=HTML)
     async with asynccontextmanager(get_db)() as db:
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await msg.reply_text('双群同步未开启，无法纠错重录。')
+            return await msg.reply_text('<b>无法纠错</b>\n双群同步未开启，无法纠错重录。', parse_mode=HTML)
         key, card = await _find_card_by_notice(db, bid, gid, target.message_id)
         if not card:
             cand_key = _key(bid, 'card', gid, target.message_id)
@@ -3264,7 +3297,7 @@ async def correct_card(update, context):
             if isinstance(cand, dict):
                 key, card = cand_key, cand
         if not isinstance(card, dict) or not key:
-            return await msg.reply_text('未找到对应的卡片记录，请回复机器人的原卡消息发送「纠错」。')
+            return await msg.reply_text('<b>未找到对应的卡片记录</b>\n请回复机器人的原卡消息发送「纠错」。', parse_mode=HTML)
         try:
             original_id = int(key.rsplit(':', 1)[1])
         except ValueError:
@@ -3281,14 +3314,14 @@ async def correct_card(update, context):
             await db.commit()
             if card.get('notice'):
                 await _set_markup_by_id(context.bot, gid, card['notice'], _voided_card_keyboard())
-            return await msg.reply_text('已作废原卡，请重新发送卡信息、身份证照片和金额进行录入。')
+            return await msg.reply_text('<b>🚫 已作废原卡</b>\n请重新发送卡信息、身份证照片和金额进行录入。', parse_mode=HTML)
         # Case C: already withdrawn -> open fresh collection directly
         if _is_withdrawn(card):
             await _write(db, _key(bid, 'card_pending', gid, uid), {
                 'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                 'data': {}, 'has_photo': False, 'amount': None})
             await db.commit()
-            return await msg.reply_text('该卡已下卡，请直接发送新的卡信息、身份证照片和金额重新录入。')
+            return await msg.reply_text('<b>🚫 该卡已下卡</b>\n请直接发送新的卡信息、身份证照片和金额重新录入。', parse_mode=HTML)
         pair_id = pair['id']
         notice_id = card.get('notice')
     # Case B: arranged and active -> initiate withdrawal loop with pending_correction=True
@@ -3297,7 +3330,7 @@ async def correct_card(update, context):
         source_notice=notice_id, pending_correction=True, correction_uid=uid, notify_a=False)
     if not sent:
         return await msg.reply_text(status)
-    await msg.reply_text('该卡已排，已向 B 群发送撤卡通知，等待 B 群确认下卡后自动进入纠错重录。')
+    await msg.reply_text('<b>🛑 该卡已排</b>\n已向 B 群发送撤卡通知，等待 B 群确认下卡后自动进入纠错重录。', parse_mode=HTML)
 
 
 async def collect_private_archive(update, context) -> bool:
@@ -3330,7 +3363,9 @@ async def collect_private_archive(update, context) -> bool:
         if missing:
             await _write(db, pending_key, pending)
             await db.commit()
-            await msg.reply_text('还缺少：' + '、'.join(missing) + '，请继续发送补齐后保存到卡资料。\n30 分钟内有效。')
+            await msg.reply_text(
+                '<b>还缺少：' + '、'.join(missing) + '</b>\n请继续发送补齐后保存到卡资料。\n30 分钟内有效。',
+                parse_mode=HTML)
             return True
         data = dict(pending.get('data') or {})
         if pending.get('amount'):
@@ -3342,8 +3377,8 @@ async def collect_private_archive(update, context) -> bool:
         await db.commit()
         await _archive_card(db, bid, archive_gid, data, pending)
         items = await _load_archive(db, bid, archive_gid)
-    await msg.reply_text('✅ 已保存到卡资料。\n\n' + _archive_list_text(items),
-                         reply_markup=_archive_list_keyboard(items))
+    await msg.reply_text('<b>✅ 已保存到卡资料</b>\n\n' + _archive_list_text(items),
+                         reply_markup=_archive_list_keyboard(items), parse_mode=HTML)
     return True
 
 
