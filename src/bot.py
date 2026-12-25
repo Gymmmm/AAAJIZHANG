@@ -5,6 +5,7 @@ import logging
 from telegram import Update
 from telegram.ext import (
     Application,
+    ApplicationHandlerStop,
     CommandHandler,
     CallbackQueryHandler,
     MessageHandler,
@@ -15,7 +16,7 @@ from telegram.ext import (
 from config import config
 from .models import init_db, close_db
 from .services.schedule_service import ScheduleService
-from .handlers import basic, operator, billing, settings, query, reports, team, deposit_style, group_sync, help_menu
+from .handlers import basic, operator, billing, settings, query, reports, team, deposit_style, group_sync, help_menu, privacy_summary
 from .services.identity import remember_update
 
 # 配置日志
@@ -64,6 +65,19 @@ class AccountingBot:
     def setup_handlers(self, application: Application):
         """设置命令处理器"""
 
+        # Edited messages must never re-enter existing ledger command handlers.
+        async def privacy_edit_only(update, context):
+            try:
+                await privacy_summary.summarize(update, context)
+            except Exception as exc:
+                logger.warning('Privacy edit failed: %s', type(exc).__name__)
+            raise ApplicationHandlerStop
+
+        application.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, privacy_edit_only), group=-100)
+        application.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGE,
+                                               privacy_summary.summarize), group=-4)
+        application.add_handler(CallbackQueryHandler(privacy_summary.mark_reviewed,
+                                pattern=r'^yamprivacy:\d+$'))
         application.add_handler(MessageHandler(filters.ChatType.PRIVATE, basic.private_menu), group=-3)
         application.add_handler(MessageHandler(filters.Regex(r'^(昨日账单|今日账单|本月账单|上月账单|日报|月报)$'), billing.calendar_report))
         application.add_handler(MessageHandler(filters.Regex(r'^(开启结转|关闭结转)$'), billing.toggle_carry))
@@ -206,7 +220,7 @@ class AccountingBot:
 
         # 运行机器人
         logger.info("Starting bot...")
-        self.application.run_polling(allowed_updates=["message", "callback_query"])
+        self.application.run_polling(allowed_updates=["message", "edited_message", "callback_query"])
 
 
 def main():
