@@ -797,11 +797,13 @@ async def _archive_card(db, bid, gid, data, pending):
 
 
 def _identity_label(item) -> str:
-    name = item.get('姓名') or ''
-    tail = _digits(item.get('卡号'))[-4:]
-    if name and tail:
-        return f'{name}（{tail}）'
-    return name or (f'尾号{tail}' if tail else '未命名')
+    '''Button label: name plus bank; bank from 银行 or extracted from 开户行. Never card tail digits.'''
+    item = item or {}
+    name = (item.get('姓名') or '').strip()
+    bank = _card_bank(item)
+    if name and bank:
+        return f'{name}（{bank}）'
+    return name or bank or '未命名'
 
 
 def _archive_list_keyboard(items):

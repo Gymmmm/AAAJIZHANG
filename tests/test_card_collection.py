@@ -981,3 +981,51 @@ class ClosedLoopTests(PhotoCardLayoutTests):
 for _n in dir(CardCollectionTests) + dir(PhotoCardLayoutTests):
     if _n.startswith('test_'):
         setattr(ClosedLoopTests, _n, None)
+
+
+class IdentityLabelBankTests(ArchiveAndQuickSelectTests):
+    def test_identity_label_shows_bank_not_tail(self):
+        L = group_sync._identity_label
+        self.assertEqual(L({'姓名': '张自尧', '银行': '', '卡号': '6217...8405',
+                            '开户行': '湖北农村信用社九集支行'}), '张自尧（湖北农村信用社）')
+        self.assertEqual(L({'姓名': '杨麒麟', '银行': '工商银行', '卡号': '6217211804027637184'}),
+                         '杨麒麟（工商银行）')
+        self.assertEqual(L({'姓名': '张三', '开户行': '中国建设银行XX支行', '卡号': '6222021234567890123'}),
+                         '张三（中国建设银行）')
+        self.assertEqual(L({'姓名': '李四', '开户行': '某某支行', '卡号': '6222021234567890123'}), '李四')
+        self.assertEqual(L({'银行': '工商银行', '卡号': '6222021234567890123'}), '工商银行')
+        self.assertEqual(L({'卡号': '6222021234567890123'}), '未命名')
+        self.assertEqual(L({}), '未命名')
+
+    async def _seed_two(self):
+        async with self.sessions() as db:
+            await group_sync._write(db, group_sync._archive_key(900, -1), [
+                {'姓名': '张自尧', '银行': '', '卡号': '6228480000000008405',
+                 '开户行': '湖北农村信用社九集支行', '金额': '5万内', 'photo_file_id': 'P1', 'photo_type': 'photo'},
+                {'姓名': '杨麒麟', '银行': '工商银行', '卡号': '6217211804027637184',
+                 '开户行': '工商银行襄阳檀溪支行', '金额': '5万内', 'photo_file_id': 'P2', 'photo_type': 'photo'},
+            ])
+            await db.commit()
+
+    async def test_paika_list_buttons_show_bank(self):
+        await self._seed_two()
+        await self.call(group_sync.start_collect_card, '排卡')
+        labels = [b.text for row in self.notices[-1][1].inline_keyboard for b in row]
+        self.assertEqual(labels, ['张自尧（湖北农村信用社）', '杨麒麟（工商银行）', '录入新卡'])
+        for l in labels:
+            self.assertNotIn('8405', l)
+            self.assertNotIn('7184', l)
+
+    async def test_archive_list_buttons_show_bank(self):
+        await self._seed_two()
+        await self.call(group_sync.show_card_archive, '卡资料')
+        labels = [b.text for row in self.notices[-1][1].inline_keyboard for b in row]
+        self.assertEqual(labels, ['1. 张自尧（湖北农村信用社）', '2. 杨麒麟（工商银行）'])
+        for l in labels:
+            self.assertNotIn('8405', l)
+            self.assertNotIn('7184', l)
+
+
+for _n in dir(CardCollectionTests):
+    if _n.startswith('test_'):
+        setattr(IdentityLabelBankTests, _n, None)
