@@ -224,7 +224,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         cards = self.card_notices()
         self.assertEqual(len(cards), 1)
         self.assertIn('金额：200', cards[0][0])
-        stored = [v for v in (await self.cards()).values() if v['data'].get('金额') == '200']
+        stored = [v for v in (await self.cards()).values() if v['data'].get('金额') == '200万内']
         self.assertEqual(stored[0]['photo_file_id'], 'SAVED')
         self.assertEqual(stored[0]['photo_type'], 'document')
         self.assertTrue(stored[0]['photo_reused'])
@@ -264,6 +264,102 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         await self._seed()
         card = list((await self.cards()).values())[0]
         self.assertIn('金额：100', group_sync._card_text(card['data'], arranged=True))
+
+
+class AmountParsingTests(unittest.TestCase):
+    CASES = {
+        # relaxed labelled / standalone formats
+        '金额 10万内': '10万内', '金额：10万': '10万', '金额:10万内': '10万内',
+        '10万内': '10万内', '10万': '10万', '100000': '100000', '金额10万': '10万',
+        '金额 10万': '10万', '备注 5w': '5w', '备注：5万': '5万', '5W': '5W', '10k': '10k',
+        '10K': '10K', '500元': '500元', '5块': '5块', '10万以内': '10万以内', '10万左右': '10万左右',
+        '50000.5': '50000.5', '50,000': '50,000', '1000': '1000',
+        # bare 1–999 -> N万内
+        '5': '5万内', '10': '10万内', '2': '2万内', '金额 5': '5万内', '金额：10': '10万内',
+        '999': '999万内',
+        # ranges -> X-Y万
+        '2-3万': '2-3万', '2-3': '2-3万', '2~3万': '2-3万', '金额 2-3': '2-3万',
+        '金额：2~3万': '2-3万', '2～3': '2-3万', '2 - 3 万': '2-3万',
+        # multi-line card info + amount
+        CARD + '\n金额 10万内': '10万内',
+        CARD + '\n10万内': '10万内',
+        CARD + '\n5': '5万内',
+        CARD + '\n2-3': '2-3万',
+        CARD + '\n金额：2~3万': '2-3万',
+    }
+    NEGATIVE = (
+        '6222021234567890123', '6222 0212 3456 7890', '6217001234567890',  # card numbers
+        '13800138000', '139 0013 8000'.replace(' ', '') + '',               # phone
+        '110101199003078515', '11010119900307851X',                         # ID numbers
+        '姓名：张三', '银行：工商银行', '开户行：北京分行', '账单', 'hello', '排卡',
+        CARD, CARD + '\n手机：13800138000', '卡号：6222021234567890123',
+        '身份证：110101199003078515', '电话：13800138000',
+    )
+
+    def test_positive_formats(self):
+        for text, expected in self.CASES.items():
+            self.assertEqual(group_sync._parse_amount(text), expected, repr(text))
+
+    def test_negative_cases(self):
+        for text in self.NEGATIVE:
+            self.assertIsNone(group_sync._parse_amount(text), repr(text))
+
+
+class AmountDisplayTests(CardCollectionTests):
+    async def _complete_with(self, amount_text):
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, CARD)
+        await self.call(group_sync.collect_card_info, None, photo=self.photo('PHD'))
+        await self.call(group_sync.collect_card_info, amount_text)
+        cards = self.card_notices()
+        self.assertEqual(len(cards), 1, amount_text)
+        return cards[0][0]
+
+    async def test_display_normalized_amounts_on_card(self):
+        for sent, shown in (('金额 10万内', '10万内'), ('5', '5万内'), ('2-3', '2-3万'),
+                            ('2~3万', '2-3万'), ('100000', '100000'), ('金额10万', '10万')):
+            self.notices.clear()
+            async with self.sessions() as db:
+                from sqlalchemy import delete
+                await db.execute(delete(SystemConfig))
+                await db.commit()
+            await self.pair()
+            text = await self._complete_with(sent)
+            self.assertIn('金额：' + shown + '\n', text + '\n', sent)
+            stored = list((await self.cards()).values())
+            self.assertEqual(stored[0]['data']['金额'], shown, sent)
+
+    async def test_multiline_card_with_amount_line(self):
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, None, caption=CARD + '\n金额 10万内', photo=self.photo())
+        cards = self.card_notices()
+        self.assertEqual(len(cards), 1)
+        self.assertIn('金额：10万内', cards[0][0])
+
+    async def test_b_group_note_shows_normalized_amount(self):
+        await self.call(group_sync.start_collect_card, '排卡')
+        await self.call(group_sync.collect_card_info, None, caption=CARD + '\n2-3', photo=self.photo())
+        cards = self.card_notices()
+        self.assertEqual(len(cards), 1)
+        stored = list((await self.cards()).items())
+        key, card = stored[0]
+        original_id = int(key.rsplit(':', 1)[1])
+        notice_msg = NS(message_id=card['notice'], text='card', reply_markup=None,
+                        from_user=NS(id=900))
+        query = NS(data=f"yamcardarr:{card['id']}:{original_id}", message=notice_msg,
+                   answer=AsyncMock(), edit_message_text=AsyncMock())
+        upd = NS(callback_query=query, effective_chat=NS(id=-1, type='supergroup', title='t'),
+                 effective_user=NS(id=100, is_bot=False), effective_message=notice_msg)
+        await group_sync.arrange_card(upd, self.ctx)
+        sent = [c.kwargs.get('text') for c in self.bot.send_message.call_args_list]
+        self.assertTrue(any(t and '金额：2-3万' in t for t in sent), sent)
+        edited = query.edit_message_text.call_args.args[0]
+        self.assertIn('金额：2-3万', edited)
+
+
+for _n in dir(CardCollectionTests):
+    if _n.startswith('test_'):
+        setattr(AmountDisplayTests, _n, None)
 
 
 class CardFilterTests(unittest.TestCase):

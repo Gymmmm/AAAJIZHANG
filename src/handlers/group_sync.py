@@ -342,10 +342,20 @@ def _has_card_info(data: dict) -> bool:
     return bool(data.get('卡号')) and bool(data.get('姓名') or data.get('卡号'))
 
 
-_AMOUNT_LABEL = re.compile(r'(?:金额|备注)\s*[:：]\s*([^\n]+)')
-_STANDALONE_NUMBER = re.compile(
-    r'^\s*[¥￥]?\s*(\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?\s*(万|萬|[wW]|元|[kK])?\s*$'
+_AMOUNT_SUFFIX = r'(?:\s*(?:[万萬wWkK]\s*)?(?:元|块|圆)?\s*(?:以内|内|左右|上下)?)'
+_AMOUNT_NUM = r'(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?'
+_RANGE_SEP = r'\s*[-~～—–]\s*'
+# single amount (10万内) or range (2-3万 / 2~3 / 2～3万)
+_AMOUNT_VALUE = (r'[¥￥]?\s*' + _AMOUNT_NUM + r'(?:' + _RANGE_SEP + _AMOUNT_NUM + r')?' + _AMOUNT_SUFFIX)
+# 「金额」/「备注」 label, colon optional, spaces optional: 金额 10万内 / 金额：10万 / 金额10万
+_LABELED_AMOUNT = re.compile(r'(?:金额|备注)\s*[:：=]?\s*(' + _AMOUNT_VALUE + r')(?![\d.])')
+_LINE_AMOUNT = re.compile(r'^\s*(' + _AMOUNT_VALUE + r')\s*[。.!！]?\s*$')
+_CARD_LABEL = re.compile(r'(?:卡号|银行卡号|身份证号|身份证|证件号|手机号|手机|电话|联系方式)\s*[:：]?')
+_RANGE_PARTS = re.compile(
+    r'^(\d+(?:\.\d+)?)\s*([万萬wWkK])?\s*[-~～—–]\s*(\d+(?:\.\d+)?)\s*'
+    r'([万萬wWkK])?\s*(元|块|圆)?\s*(以内|内|左右|上下)?$'
 )
+_SINGLE_PARTS = re.compile(r'^(\d+(?:\.\d+)?)\s*([万萬wWkK])?\s*(元|块|圆)?\s*(以内|内|左右|上下)?$')
 
 
 def _digits(text) -> str:
@@ -358,15 +368,73 @@ def _looks_like_card_number(text) -> bool:
     return bool(re.fullmatch(r'[\d\s]+', s)) and 16 <= len(_digits(s)) <= 19
 
 
-def _parse_amount(text: str):
-    """Amount from 「金额：xxx」/「备注：xxx」, or a standalone numeric message."""
-    text = text or ''
-    m = _AMOUNT_LABEL.search(text)
+def _is_identifier_number(value: str) -> bool:
+    """Bare long digit strings are card / ID / phone numbers, not amounts."""
+    s = str(value or '').strip()
+    if re.search(r'[万萬wWkK元块圆内左右上下.]', s) or ',' in s or '，' in s:
+        return False
+    digits = _digits(s)
+    if len(digits) >= 16:  # bank card (16–19) or longer
+        return True
+    if re.fullmatch(r'\d{17}[\dXx]', s):
+        return True  # ID card
+    if len(digits) == 11 and digits.startswith('1'):
+        return True  # mainland mobile phone
+    return False
+
+
+def _clean_amount(value: str) -> str:
+    return re.sub(r'\s+', '', value.strip()).lstrip('¥￥')
+
+
+def _normalize_amount(value: str) -> str:
+    """Normalize a parsed amount for display.
+
+    - range: 2-3 / 2~3万 / 2～3 -> 2-3万 (separator unified to '-')
+    - bare number 1–999 without unit: 5 -> 5万内
+    - everything else (10万内, 10万, 5w, 100000, 50,000 ...) unchanged
+    """
+    s = _clean_amount(value)
+    m = _RANGE_PARTS.match(s)
     if m:
-        value = m.group(1).strip()
-        return value if re.search(r'\d', value) else None
-    if _STANDALONE_NUMBER.match(text) and not _looks_like_card_number(text):
-        return text.strip()
+        low, u1, high, u2, yuan, tail = m.groups()
+        unit = u1 or u2 or ''
+        if unit == '萬':
+            unit = '万'
+        if not unit and not yuan:
+            unit = '万'
+        return f'{low}-{high}{unit}{yuan or ""}{tail or ""}'
+    m = _SINGLE_PARTS.match(s)
+    if m:
+        num, unit, yuan, tail = m.groups()
+        if not unit and not yuan and not tail:
+            try:
+                v = float(num)
+            except ValueError:
+                return s
+            if 1 <= v <= 999:
+                return f'{num}万内'
+    return s
+
+
+def _parse_amount(text: str):
+    """Amount from 「金额」/「备注」 (colon and spaces optional) or a standalone amount line.
+
+    Accepts suffixes such as 万, w/W, k/K, 元, 块, 内, 以内, 左右, and ranges such as
+    2-3万 / 2~3. Works on multi-line messages that also contain card info. Never
+    returns card, ID or phone numbers. Result is normalized (see _normalize_amount).
+    """
+    text = text or ''
+    for m in _LABELED_AMOUNT.finditer(text):
+        value = m.group(1)
+        if re.search(r'\d', value) and not _is_identifier_number(value):
+            return _normalize_amount(value)
+    for line in text.splitlines():
+        if _CARD_LABEL.search(line):
+            continue
+        m = _LINE_AMOUNT.match(line)
+        if m and not _is_identifier_number(m.group(1)) and not _looks_like_card_number(line):
+            return _normalize_amount(m.group(1))
     return None
 
 
