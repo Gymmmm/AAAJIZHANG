@@ -13,7 +13,7 @@ class PauseTests(unittest.IsolatedAsyncioTestCase):
         self.data = {}
         self.db = NS(commit=AsyncMock())
         self.bot = NS(id=9, send_message=AsyncMock(return_value=NS(message_id=70)),
-                      copy_message=AsyncMock(), delete_message=AsyncMock(),
+                      copy_message=AsyncMock(), delete_message=AsyncMock(), edit_message_text=AsyncMock(),
                       get_chat_member=AsyncMock(return_value=NS(status='member')))
         self.ctx = NS(bot=self.bot)
 
@@ -82,6 +82,37 @@ class PauseTests(unittest.IsolatedAsyncioTestCase):
         await sync.confirm_pause(self.confirmation(ident), self.ctx)
         self.assertEqual(self.bot.send_message.await_count, 1)
         self.assertFalse(self.data[sync._key(9, 'pause', ident)]['confirmed'])
+
+    async def test_source_stop_button_updates_both_notices(self):
+        msg = NS(message_id=90, from_user=NS(id=9))
+        query = NS(message=msg, data='yampausereq:pair:15',
+                   answer=AsyncMock(), edit_message_text=AsyncMock())
+        update = NS(callback_query=query, effective_message=msg,
+                    effective_user=NS(id=3, is_bot=False),
+                    effective_chat=NS(id=-1, type='supergroup'))
+        await sync.request_pause_button(update, self.ctx)
+        await sync.request_pause_button(update, self.ctx)
+        self.bot.send_message.assert_awaited_once()
+        query.edit_message_text.assert_awaited()
+        ident = self.data[sync._key(9, 'pause_source', 'pair', -1, 15)]
+        await sync.confirm_pause(self.confirmation(ident), self.ctx)
+        self.bot.edit_message_text.assert_awaited_once_with(
+            chat_id=-1, message_id=90, text='✅ 已收到成员停止确认。')
+        self.bot.copy_message.assert_not_awaited()
+
+    async def test_stale_or_forged_source_stop_button(self):
+        msg = NS(message_id=90, from_user=NS(id=9))
+        query = NS(message=msg, data='yampausereq:old:15',
+                   answer=AsyncMock(), edit_message_text=AsyncMock())
+        update = NS(callback_query=query, effective_message=msg,
+                    effective_user=NS(id=3, is_bot=False),
+                    effective_chat=NS(id=-1, type='supergroup'))
+        await sync.request_pause_button(update, self.ctx)
+        query.data = 'yampausereq:pair:15'
+        msg.from_user.id = 10
+        await sync.request_pause_button(update, self.ctx)
+        self.bot.send_message.assert_not_awaited()
+        query.edit_message_text.assert_not_awaited()
 
     async def test_failed_feedback_not_marked_confirmed(self):
         ident = await self.start()

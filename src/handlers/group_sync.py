@@ -110,6 +110,11 @@ async def manage_sync(update, context):
         await msg.reply_text('✅ 本群同步已' + ('开启（双方均开启才会传送）' if pair['enabled'] else '关闭') + '，记账状态不变。')
 
 
+def _stop_keyboard(pair_id, message_id):
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        '🛑 撤卡', callback_data=f'yampausereq:{pair_id}:{message_id}')]])
+
+
 async def sync_message(update, context):
     if not _group(update):
         return
@@ -126,7 +131,7 @@ async def sync_message(update, context):
         source = _key(bid, 'msg', gid, original.message_id)
         previous = await _read(db, source)
         if previous and previous['id'] == pair['id']:
-            return await msg.reply_text('该消息已同步。')
+            return await msg.reply_text('该消息已同步。', reply_markup=_stop_keyboard(pair['id'], original.message_id))
         try:
             copied = await context.bot.copy_message(chat_id=pair['peer'], from_chat_id=gid, message_id=original.message_id)
         except TelegramError:
@@ -135,7 +140,7 @@ async def sync_message(update, context):
         await _write(db, _key(bid, 'msg', pair['peer'], copied.message_id),
                      {'id': pair['id'], 'peer': gid, 'message': original.message_id})
         await db.commit()
-        await msg.reply_text('✅ 指定消息已同步。')
+        await msg.reply_text('✅ 指定消息已同步。', reply_markup=_stop_keyboard(pair['id'], original.message_id))
 
 
 async def sync_card_reply(update, context):
@@ -166,27 +171,22 @@ async def sync_card_reply(update, context):
         await msg.reply_text('✅ 已同步「删卡」回复，未删除消息。')
 
 
-async def request_pause(update, context):
-    """Send a stop-only notice for an already linked message; never copy its content."""
-    if not _group(update):
-        return
-    msg, gid, bid = update.effective_message, update.effective_chat.id, context.bot.id
-    original = msg.reply_to_message
-    if not original:
-        return await msg.reply_text('请回复已关联的消息发送「撤卡」。')
+async def _send_pause(context, gid, original_id, expected_pair=None, source_notice=None):
+    """Send only a stop notice, never copy the linked content."""
+    bid = context.bot.id
     async with asynccontextmanager(get_db)() as db:
         pair = await _active_pair(db, bid, gid)
-        if not pair:
-            return await msg.reply_text('双群同步未开启，暂停通知未发送。')
-        mapped = await _read(db, _key(bid, 'msg', gid, original.message_id))
+        if not pair or (expected_pair is not None and expected_pair != pair['id']):
+            return '双群同步未开启或关联已失效，暂停通知未发送。', False
+        mapped = await _read(db, _key(bid, 'msg', gid, original_id))
         if not mapped or mapped['id'] != pair['id'] or mapped['peer'] != pair['peer']:
-            return await msg.reply_text('没有有效的消息关联，暂停通知未发送。')
-        index = _key(bid, 'pause_source', pair['id'], gid, original.message_id)
+            return '没有有效的消息关联，暂停通知未发送。', False
+        index = _key(bid, 'pause_source', pair['id'], gid, original_id)
         previous = await _read(db, index)
         if previous:
             old = await _read(db, _key(bid, 'pause', previous))
             if old:
-                return await msg.reply_text('已收到停止确认。' if old['confirmed'] else '暂停通知已发送，等待停止确认。')
+                return ('已收到停止确认。' if old['confirmed'] else '暂停通知已发送，等待停止确认。'), True
         ident = secrets.token_hex(12)
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('✅ 确认下卡', callback_data='yampause:' + ident)]])
         try:
@@ -195,14 +195,56 @@ async def request_pause(update, context):
                 reply_to_message_id=mapped['message'], allow_sending_without_reply=False,
                 reply_markup=keyboard)
         except TelegramError:
-            return await msg.reply_text('暂停通知未送达，请人工联系确认。')
+            return '暂停通知未送达，请人工联系确认。', False
         await _write(db, _key(bid, 'pause', ident), {
-            'pair': pair['id'], 'source': gid, 'original': original.message_id,
-            'peer': pair['peer'], 'notice': notice.message_id, 'confirmed': False})
+            'pair': pair['id'], 'source': gid, 'original': original_id,
+            'peer': pair['peer'], 'notice': notice.message_id, 'confirmed': False,
+            'source_notice': source_notice})
         await _write(db, index, ident)
         await db.commit()
-        await msg.reply_text('🛑 暂停通知已发送，等待确认；原消息未删除。')
+        return '🛑 暂停通知已发送，等待确认；原消息未删除。', True
 
+
+async def request_pause(update, context):
+    if not _group(update):
+        return
+    msg = update.effective_message
+    original = msg.reply_to_message
+    if not original:
+        return await msg.reply_text('请回复已关联的消息发送「撤卡」。')
+    status, _ = await _send_pause(context, update.effective_chat.id, original.message_id)
+    await msg.reply_text(status)
+
+
+async def request_pause_button(update, context):
+    """Stop button for an already linked message; no dispatch or ledger actions."""
+    query = update.callback_query
+    if not query:
+        return
+    if (not _group(update) or not query.message or not query.data
+            or getattr(getattr(query.message, 'from_user', None), 'id', None) != context.bot.id):
+        return await query.answer('仅限本群成员操作。', show_alert=True)
+    try:
+        _, pair_id, original_id = query.data.split(':')
+        original_id = int(original_id)
+    except (ValueError, AttributeError):
+        return await query.answer('关联无效。', show_alert=True)
+    gid = update.effective_chat.id
+    try:
+        member = await context.bot.get_chat_member(gid, update.effective_user.id)
+    except TelegramError:
+        return await query.answer('无法核实成员身份。', show_alert=True)
+    if member.status not in ('member', 'administrator', 'creator') and not (
+            member.status == 'restricted' and getattr(member, 'is_member', False)):
+        return await query.answer('仅限本群成员操作。', show_alert=True)
+    status, sent = await _send_pause(context, gid, original_id, expected_pair=pair_id,
+                                     source_notice=query.message.message_id)
+    await query.answer(status, show_alert=not sent)
+    if sent:
+        try:
+            await query.edit_message_text(status)
+        except TelegramError:
+            pass
 
 async def confirm_pause(update, context):
     """Report a human's explicit stop confirmation back to the requesting group."""
@@ -241,6 +283,12 @@ async def confirm_pause(update, context):
         await _write(db, key, request)
         await db.commit()
         await query.answer('停止确认已反馈。')
+        if request.get('source_notice'):
+            try:
+                await context.bot.edit_message_text(chat_id=request['source'],
+                    message_id=request['source_notice'], text='✅ 已收到成员停止确认。')
+            except TelegramError:
+                pass
         try:
             await query.edit_message_text('✅ 已记录停止确认，并反馈请求方。')
         except TelegramError:
