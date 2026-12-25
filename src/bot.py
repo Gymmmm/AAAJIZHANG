@@ -28,6 +28,13 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
+async def answer_arranged_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Acknowledge the disabled 已排 button so Telegram stops the loading spinner."""
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+
 class AccountingBot:
     """记账机器人主类"""
 
@@ -83,7 +90,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^(开启结转|关闭结转)$'), billing.toggle_carry))
         application.add_handler(MessageHandler(filters.ALL, remember_update), group=-1)
         application.add_handler(MessageHandler(filters.Regex(r'^(撤销|撤销恢复|恢复)$'), billing.revoke_record))
-        application.add_handler(MessageHandler(filters.Regex(r'^(-對|下发-對)'), billing.handle_correction))
+        application.add_handler(MessageHandler(filters.Regex(r'^(-\d|下发-\d)'), billing.handle_correction))
         application.add_handler(MessageHandler(filters.Regex(r'^(导出|导出账单|导出Excel)$'), reports.export_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^网页账单$'), reports.web_bills))
         application.add_handler(MessageHandler(filters.Regex(r'^删除全局操作人'), operator.remove_global_operator))
@@ -108,7 +115,7 @@ class AccountingBot:
             filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,
             group_sync.collect_card_info), group=-5)
         application.add_handler(CallbackQueryHandler(group_sync.arrange_card, pattern=r'^yamcardarr:[0-9a-f]{24}:\d+$'))
-        application.add_handler(CallbackQueryHandler(lambda u, c: u.callback_query.answer() if u.callback_query else None, pattern=r'^yamcardnoop$'))
+        application.add_handler(CallbackQueryHandler(answer_arranged_card, pattern=r'^yamcardnoop$'))
         # 基础命令
         application.add_handler(CommandHandler("start", basic.start_billing))
         application.add_handler(CommandHandler(["help", "commands"], basic.show_help))
