@@ -109,6 +109,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
         application.add_handler(MessageHandler(filters.Regex(r'^排卡$'), group_sync.start_collect_card))
         application.add_handler(MessageHandler(filters.Regex(r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$'), group_sync.show_card_archive))
+        application.add_handler(MessageHandler(filters.Regex(r'^(?:/当日排卡(?:@\w+)?|当日排卡)$'), group_sync.show_arranged_today))
         application.add_handler(CallbackQueryHandler(group_sync.view_card_archive, pattern=r'^yamcardview:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.select_saved_identity, pattern=r'^yamcardsel:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.new_card_entry, pattern=r'^yamcardnew$'))

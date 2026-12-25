@@ -1223,3 +1223,105 @@ class WithdrawRemarkTests(BReplyRelayTests):
 for _n in dir(CardCollectionTests):
     if _n.startswith('test_'):
         setattr(WithdrawRemarkTests, _n, None)
+
+
+class ArrangedTodayTests(WithdrawRemarkTests):
+    def setUp(self):
+        p = patch.object(config, 'TIMEZONE', 'Asia/Phnom_Penh')
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def _local(y, mo, d, h, mi):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return datetime(y, mo, d, h, mi, tzinfo=ZoneInfo('Asia/Phnom_Penh'))
+
+    def test_business_window_boundaries(self):
+        W = group_sync._business_window
+        s, e = W(self._local(2026, 12, 25, 18, 59))
+        self.assertEqual((s, e), (self._local(2026, 12, 24, 19, 0), self._local(2026, 12, 25, 19, 0)))
+        s, e = W(self._local(2026, 12, 25, 19, 0))
+        self.assertEqual((s, e), (self._local(2026, 12, 25, 19, 0), self._local(2026, 12, 26, 19, 0)))
+        s, e = W(self._local(2026, 12, 25, 22, 30))
+        self.assertEqual((s, e), (self._local(2026, 12, 25, 19, 0), self._local(2026, 12, 26, 19, 0)))
+        s, e = W(self._local(2026, 12, 26, 2, 0))
+        self.assertEqual((s, e), (self._local(2026, 12, 25, 19, 0), self._local(2026, 12, 26, 19, 0)))
+        self.assertTrue(s <= self._local(2026, 12, 25, 20, 0) < e)
+        self.assertFalse(s <= self._local(2026, 12, 25, 18, 30) < e)
+
+    async def _today(self, now=None):
+        async with self.sessions() as db:
+            return await group_sync._arranged_today(db, 900, -1, now)
+
+    async def test_arranged_card_listed_with_status(self):
+        original_id, card = await self._arranged_card()
+        _, stored = await self.card_record()
+        self.assertTrue(stored.get('arranged_at'))
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        text = self.last()
+        self.assertIn('当日排卡（19:00日切）', text)
+        self.assertIn('共 1 张', text)
+        line = [l for l in text.splitlines() if l.startswith('1. ')][0]
+        for part in ('张三', '工商银行', '5万内', '✅已排'):
+            self.assertIn(part, line)
+        self.assertRegex(line, r'\d\d:\d\d$')
+
+    async def test_withdrawn_card_shows_withdrawn_status(self):
+        original_id, card = await self._arranged_card()
+        self.bot.edit_message_caption = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        await self._request_and_confirm(original_id, card)
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        line = [l for l in self.last().splitlines() if l.startswith('1. ')][0]
+        self.assertIn('下卡🚫', line)
+        self.assertIn('5万内', line)
+        self.assertNotIn('✅已排', line)
+
+    async def test_legacy_withdrawn_card_detected_from_pause_record(self):
+        original_id, card = await self._arranged_card()
+        self.bot.edit_message_caption = AsyncMock()
+        self.bot.edit_message_text = AsyncMock()
+        await self._request_and_confirm(original_id, card)
+        async with self.sessions() as db:
+            key, stored = await self.card_record()
+            stored.pop('withdrawn', None)
+            stored['data'].pop('withdrawn', None)
+            stored.pop('arranged_at', None)
+            await group_sync._write(db, key, stored)
+            await db.commit()
+        _, _, items = await self._today()
+        self.assertEqual(len(items), 1)
+        self.assertTrue(items[0]['withdrawn'])
+
+    async def test_record_only_and_unarranged_not_listed(self):
+        original_id, card = await self._gen()
+        upd, q = self.cb(f"yamcardonly:{card['id']}:{original_id}", card['notice'])
+        await group_sync.record_card_only(upd, self.ctx)
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        self.assertEqual(self.last(), '当日暂无排卡记录（19:00 日切）。')
+
+    async def test_empty_state(self):
+        await self.call(group_sync.show_arranged_today, '当日排卡')
+        self.assertEqual(self.last(), '当日暂无排卡记录（19:00 日切）。')
+
+    async def test_previous_window_excluded(self):
+        from datetime import timedelta
+        original_id, card = await self._arranged_card()
+        _, _, items = await self._today()
+        self.assertEqual(len(items), 1)
+        start, end = group_sync._business_window()
+        _, _, later = await self._today(end + timedelta(minutes=1))
+        self.assertEqual(later, [])
+        _, _, earlier = await self._today(start - timedelta(minutes=1))
+        self.assertEqual(earlier, [])
+
+    async def test_b_group_blocked(self):
+        m = self.msg(text='当日排卡')
+        await group_sync.show_arranged_today(self.update(m, gid=-5126602361), self.ctx)
+        self.assertEqual(self.last(), '仅限 A 群操作')
+
+
+for _n in dir(CardCollectionTests):
+    if _n.startswith('test_'):
+        setattr(ArrangedTodayTests, _n, None)

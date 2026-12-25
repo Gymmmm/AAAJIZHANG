@@ -1242,6 +1242,7 @@ async def arrange_card(update, context):
                      {'id': pair['id'], 'peer': gid, 'message': original_id})
         card['arranged'] = True
         card['note'] = note.message_id
+        card['arranged_at'] = time.time()
         await _clear_amount_edits(db, bid, gid, original_id)
         card['note_media'] = note_media
         await _write(db, _key(bid, 'card', gid, original_id), card)
@@ -1694,3 +1695,137 @@ async def _mark_card_withdrawn(db, bot, bid, request, pair):
             bot, b_gid, card['note'], _card_text(data, arranged=True, b_group=True),
             note_markup, media=card.get('note_media'))
     return True
+
+
+# ---------- 当日排卡 (business day cut at 19:00 in the bot timezone) ----------
+
+CARD_DAY_CUT_HOUR = 19
+
+
+def _card_tz():
+    from zoneinfo import ZoneInfo
+    from config import config
+    try:
+        return ZoneInfo(config.TIMEZONE)
+    except Exception:
+        return ZoneInfo('Asia/Shanghai')
+
+
+def _business_window(now=None):
+    """Current 19:00 business-day window [start, end) as aware datetimes in the bot timezone."""
+    from datetime import datetime, timedelta, timezone
+    tz = _card_tz()
+    if now is None:
+        local = datetime.now(timezone.utc).astimezone(tz)
+    elif now.tzinfo is None:
+        local = now.replace(tzinfo=timezone.utc).astimezone(tz)
+    else:
+        local = now.astimezone(tz)
+    cut = local.replace(hour=CARD_DAY_CUT_HOUR, minute=0, second=0, microsecond=0)
+    start = cut if local >= cut else cut - timedelta(days=1)
+    return start, start + timedelta(days=1)
+
+
+def _db_utc_epoch(stamp):
+    """system_configs timestamps are stored as naive UTC."""
+    from datetime import timezone
+    if stamp is None:
+        return None
+    if isinstance(stamp, str):
+        from datetime import datetime
+        try:
+            stamp = datetime.fromisoformat(stamp)
+        except ValueError:
+            return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.timestamp()
+
+
+async def _arranged_today(db, bid, gid, now=None):
+    """Arranged cards of this A group within the current business-day window, oldest first."""
+    start, end = _business_window(now)
+    lo, hi = start.timestamp(), end.timestamp()
+    prefix = _key(bid, 'card', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    # Confirmed withdrawals (also covers cards withdrawn before the withdrawn flag existed).
+    confirmed = set()
+    pauses = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
+    for row in pauses:
+        try:
+            req = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(req, dict) or not req.get('confirmed'):
+            continue
+        if req.get('source') == gid:
+            confirmed.add(req.get('original'))
+        elif req.get('peer') == gid:
+            mapped = await _read(db, _key(bid, 'msg', req.get('source'), req.get('original')))
+            if isinstance(mapped, dict):
+                confirmed.add(mapped.get('message'))
+    items = []
+    for row in rows:
+        try:
+            card = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(card, dict) or not card.get('arranged'):
+            continue
+        try:
+            original_id = int(row.key.rsplit(':', 1)[1])
+        except ValueError:
+            continue
+        ts = card.get('arranged_at')
+        if not ts:
+            link = await db.scalar(select(SystemConfig).where(
+                SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+            ts = _db_utc_epoch(link.created_at) if link is not None else None
+        if not ts or not (lo <= ts < hi):
+            continue
+        withdrawn = bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn')
+                         or original_id in confirmed)
+        items.append({'original': original_id, 'ts': ts, 'data': card.get('data') or {},
+                      'withdrawn': withdrawn})
+    items.sort(key=lambda x: x['ts'])
+    return start, end, items
+
+
+def _arranged_today_text(start, end, items) -> str:
+    from datetime import datetime
+    tz = start.tzinfo
+    if not items:
+        return '当日暂无排卡记录（19:00 日切）。'
+    lines = [
+        '当日排卡（19:00日切）',
+        f"统计区间：{start.strftime('%m-%d %H:%M')} ～ {end.strftime('%m-%d %H:%M')}",
+        f'共 {len(items)} 张',
+        '',
+    ]
+    for i, item in enumerate(items, 1):
+        data = item['data']
+        parts = [data.get('姓名') or '未命名']
+        bank = _card_bank(data)
+        if bank:
+            parts.append(bank)
+        parts.append(data.get('金额') or '—')
+        parts.append('下卡🚫' if item['withdrawn'] else '✅已排')
+        parts.append(datetime.fromtimestamp(item['ts'], tz).strftime('%H:%M'))
+        lines.append(f'{i}. ' + '｜'.join(parts))
+    return '\n'.join(lines)
+
+
+async def show_arranged_today(update, context):
+    """当日排卡: list cards arranged in the current 19:00 business-day window."""
+    if not _group(update):
+        return
+    msg, gid, bid, uid = update.effective_message, update.effective_chat.id, context.bot.id, update.effective_user.id
+    async with asynccontextmanager(get_db)() as db:
+        if _is_b_group(gid):
+            return await msg.reply_text(A_GROUP_ONLY_TEXT)
+        if not await is_operator(uid, gid, db):
+            return await msg.reply_text('只有授权操作人可以查看当日排卡。')
+        start, end, items = await _arranged_today(db, bid, gid)
+    await msg.reply_text(_arranged_today_text(start, end, items))
