@@ -356,8 +356,13 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         # Open 📁 已结束 list
         u_fin, q_fin = make_query(self.bot, self.a_gid, 6100, f'yamdayfin:{self.pair_id}:0')
         await group_sync.day_finished_list(u_fin, self.ctx)
-        self.assertIn('📁 已结束', q_fin.edits[-1]['text'])
-        self.assertIn('湖北农信', btn_texts(q_fin.edits[-1]['reply_markup'])[0][0])
+        self.assertIn('📋 当日排卡', q_fin.edits[-1]['text'])
+        self.assertNotIn('📁 已结束', q_fin.edits[-1]['text'])
+        self.assertEqual(btn_texts(q_fin.edits[-1]['reply_markup']), [
+            ['🟢 已排卡', '杨麒麟｜工行'],
+            ['🟣 已完结', '张自尧｜湖北农信'],
+            ['收起'],
+        ])
 
         # Open closed card panel -> [📤 重新排卡]
         u_fc, q_fc = make_query(self.bot, self.a_gid, 6100, f'yamdayfincard:{self.pair_id}:780')
@@ -421,7 +426,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x['data']['姓名'] for x in active], ['优先卡', '普通卡', '旧在线'])
         self.assertEqual(len(finished), 0)
         hdr = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('🟢已排卡 2｜🔵已派单 1', hdr)
+        self.assertIn('🟢已排卡 2 · 🔵已派单 1', hdr)
         self.assertNotIn('🛑撤卡待确认', hdr)
 
     async def test_amount_preset_and_plain_number_other_and_record_only_then_arrange(self):
@@ -517,9 +522,17 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         active, finished = group_sync._split_day_items(items)
         self.assertEqual([(x['original'], x['status']) for x in active], [(774, 'arranged')])
         self.assertEqual([(x['original'], x['status']) for x in finished], [(770, 'completed')])
-        labels = [b.text for row in group_sync._day_list_keyboard(self.pair_id, items, 0).inline_keyboard for b in row]
-        self.assertTrue(any(t == '📁 已结束 1（🟣1）' for t in labels), labels)
-        self.assertFalse(any('🔴' in t and t.startswith('📁') for t in labels), labels)
+        kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
+        self.assertEqual(btn_texts(kb), [
+            ['🟢 已排卡', '杨麒麟｜工行'],
+            ['🟣 已完结', '张自尧｜湖北农信'],
+            ['收起'],
+        ])
+        self.assertEqual(group_sync._arranged_today_text(start, end, items).splitlines()[-1], '🟢已排卡 1 · 🟣已完结 1')
+        for row in kb.inline_keyboard[:2]:
+            self.assertEqual(row[0].callback_data, row[1].callback_data)
+            self.assertTrue(row[0].callback_data.startswith('yamdaypanel:'))
+        self.assertFalse(any('📁' in b.text for row in kb.inline_keyboard for b in row))
 
     def test_correct_command_removed_from_bot(self):
         self.assertFalse(any(p.search('纠错') for p in _B_ALLOWED_TEXT))

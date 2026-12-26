@@ -3217,6 +3217,28 @@ def _sort_active_items(items):
     )
 
 
+def _day_flat_items(items):
+    """All latest-round cards in one list: 🛑 -> 🟢 -> 🔵 -> 🟣 -> 🔴."""
+    rank = {
+        STATUS_WITHDRAW_PENDING: 0,
+        STATUS_ARRANGED: 1,
+        STATUS_DISPATCHED: 2,
+        STATUS_COMPLETED: 3,
+        STATUS_WITHDRAWN: 4,
+    }
+    active_statuses = (STATUS_WITHDRAW_PENDING, STATUS_ARRANGED, STATUS_DISPATCHED)
+
+    def key(x):
+        status = x.get('status') or STATUS_ARRANGED
+        prio = 0 if (status in active_statuses and (x.get('data') or {}).get('优先')) else 1
+        when = x.get('ts') or 0
+        if status in (STATUS_COMPLETED, STATUS_WITHDRAWN):
+            when = -(x.get('closed_at') or when)
+        return (rank.get(status, 1), prio, when, x.get('original') or 0)
+
+    return sorted(items, key=key)
+
+
 def _dedupe_by_name(items):
     """Keep only the latest arranged record per normalized (姓名, 银行) (items sorted oldest first)."""
     items_sorted = sorted(items, key=lambda x: x.get('ts') or 0)
@@ -3252,23 +3274,23 @@ def _day_window_label(start, end) -> str:
 
 
 def _arranged_today_text(start, end, items, page=0) -> str:
-    """Concise 当日排卡 header (HTML). Cards themselves are full-width buttons."""
-    active, finished = _split_day_items(items)
+    """Concise 当日排卡 header (HTML). Cards themselves are two-button rows."""
     head = '<b>📋 当日排卡</b>\n' + _day_window_label(start, end)
-    if not active:
+    if not items:
         return head + '\n当前没有在线卡'
-    cnt_arr = sum(1 for x in active if x.get('status') == STATUS_ARRANGED)
-    cnt_disp = sum(1 for x in active if x.get('status') == STATUS_DISPATCHED)
-    cnt_wd = sum(1 for x in active if x.get('status') == STATUS_WITHDRAW_PENDING)
+    order = (
+        (STATUS_WITHDRAW_PENDING, '🛑撤卡待确认'),
+        (STATUS_ARRANGED, '🟢已排卡'),
+        (STATUS_DISPATCHED, '🔵已派单'),
+        (STATUS_COMPLETED, '🟣已完结'),
+        (STATUS_WITHDRAWN, '🔴已撤卡'),
+    )
     parts = []
-    if cnt_arr:
-        parts.append(f'🟢已排卡 {cnt_arr}')
-    if cnt_disp:
-        parts.append(f'🔵已派单 {cnt_disp}')
-    if cnt_wd:
-        parts.append(f'🛑撤卡待确认 {cnt_wd}')
-    summary = '｜'.join(parts)
-    return head + '\n' + summary
+    for status, label in order:
+        cnt = sum(1 for x in items if (x.get('status') or STATUS_ARRANGED) == status)
+        if cnt:
+            parts.append(f'{label} {cnt}')
+    return head + '\n' + ' · '.join(parts)
 
 
 def _day_finished_text(start, end, finished, page=0) -> str:
@@ -3290,28 +3312,33 @@ def _day_row_label(index, item) -> str:
     return f'{left}｜{short_bank}' if short_bank else left
 
 
+def _day_status_button_label(item) -> str:
+    status = item.get('status') or _card_status(item, pending_withdraw=bool(item.get('pending_withdraw')))
+    return _status_title(status)
+
+
+def _day_name_button_label(item) -> str:
+    data = item.get('data') or {}
+    name = str(data.get('姓名') or '未命名').strip()
+    short_bank = _short_bank_name(_card_bank(data))
+    star = '🌟 ' if data.get('优先') else ''
+    if short_bank:
+        return f'{star}{name}｜{short_bank}'
+    return f'{star}{name}'
+
+
 def _day_list_keyboard(pair_id, items, page=0):
-    active, finished = _split_day_items(items)
     rows = []
-    page = _clamp_page(page, active)
+    flat = _day_flat_items(items)
+    page = _clamp_page(page, flat)
     offset = page * DAY_PAGE_SIZE
-    for i, item in enumerate(active[offset:offset + DAY_PAGE_SIZE], offset + 1):
-        rows.append([InlineKeyboardButton(_day_row_label(i, item),
-                                          callback_data=f'yamdaycard:{pair_id}:{item["original"]}')])
-    if finished:
-        done_cnt = sum(1 for x in finished if x.get('completed'))
-        wd_cnt = sum(1 for x in finished if x.get('withdrawn'))
-        fin_parts = []
-        if done_cnt:
-            fin_parts.append(f'🟣{done_cnt}')
-        if wd_cnt:
-            fin_parts.append(f'🔴{wd_cnt}')
-        detail = f'（{" ".join(fin_parts)}）' if fin_parts else ''
-        rows.append([InlineKeyboardButton(
-            f'📁 已结束 {len(finished)}{detail}',
-            callback_data=f'yamdayfin:{pair_id}:0',
-        )])
-    pages = _day_pages(active)
+    for item in flat[offset:offset + DAY_PAGE_SIZE]:
+        cb = f'yamdaypanel:{pair_id}:{item["original"]}'
+        rows.append([
+            InlineKeyboardButton(_day_status_button_label(item), callback_data=cb),
+            InlineKeyboardButton(_day_name_button_label(item), callback_data=cb),
+        ])
+    pages = _day_pages(flat)
     if pages > 1:
         rows.append([
             InlineKeyboardButton('‹ 上页', callback_data=f'yamdaypage:{pair_id}:{max(0, page - 1)}'),
@@ -3415,7 +3442,7 @@ def _day_panel_keyboard(pair_id, original_id, item, *, from_finished=False, fin_
     else:
         # Closed card (🟣 已完结 or 🔴 已撤卡)
         rows.append([InlineKeyboardButton('📤 重新排卡', callback_data=f'yamdayrearr:{pair_id}:{original_id}')])
-        rows.append(_day_back_row(pair_id, to_finished=from_finished or True, page=fin_page))
+        rows.append(_day_back_row(pair_id))
     return InlineKeyboardMarkup(rows)
 
 
@@ -3519,11 +3546,10 @@ def _day_render_entry(pair_id, entry, items, start=None, end=None):
     oid = entry.get('original')
     _, item = _day_find(items, oid) if oid is not None else (None, None)
     if view == 'finished':
-        fpage = _clamp_page(entry.get('page') or 0, finished)
-        return _day_finished_text(start, end, finished, fpage), _day_finished_keyboard(pair_id, finished, fpage)
+        page = _clamp_page(entry.get('page') or 0, items)
+        return _arranged_today_text(start, end, items, page), _day_list_keyboard(pair_id, items, page)
     if view == 'finpanel' and item is not None:
-        fpage = _clamp_page(entry.get('page') or 0, finished)
-        return _day_panel_text(item), _day_panel_keyboard(pair_id, oid, item, from_finished=True, fin_page=fpage)
+        return _day_panel_text(item), _day_panel_keyboard(pair_id, oid, item)
     if view != 'list' and item is not None:
         if view == 'amount' and item.get('status') in (STATUS_ARRANGED, STATUS_DISPATCHED):
             return _day_amount_text(item), _day_amount_keyboard(pair_id, oid)
@@ -3531,7 +3557,7 @@ def _day_render_entry(pair_id, entry, items, start=None, end=None):
             return _day_confirm_view(pair_id, oid, item, entry.get('kind') or 'prio')
         if view in ('panel', 'amount') or (view == 'confirm' and entry.get('origin') in ('panel', 'finpanel')):
             return _day_panel_text(item), _day_panel_keyboard(pair_id, oid, item)
-    page = _clamp_page(entry.get('page') or 0, active)
+    page = _clamp_page(entry.get('page') or 0, items)
     return _arranged_today_text(start, end, items, page), _day_list_keyboard(pair_id, items, page)
 
 
@@ -4335,8 +4361,7 @@ async def day_page(update, context):
         if not pair or pair['id'] != pair_id:
             return await _safe_answer_query(query, '双群同步未开启。', show_alert=True)
         _, _, items = await _arranged_today(db, bid, gid)
-        active, _ = _split_day_items(items)
-        page = _clamp_page(page, active)
+        page = _clamp_page(page, items)
         entries = _day_entries(await _read(db, _day_lists_key(bid, gid)))
         mid = query.message.message_id
         found = False
@@ -4481,7 +4506,11 @@ async def day_amount_back(update, context):
         await _day_clear_amount_edit(db, bid, gid, uid, original_id)
         entry = await _day_view_of(db, bid, gid, query.message.message_id)
         _, _, items = await _arranged_today(db, bid, gid)
-        target = 'list' if entry.get('origin') == 'list' else 'panel'
+        view = entry.get('view') or 'list'
+        if view in ('list', 'finished'):
+            target = 'panel'
+        else:
+            target = 'list' if entry.get('origin') == 'list' else 'panel'
         await _day_show(query, db, bid, gid, pair, items, query.message.message_id, target, original_id, card)
         await db.commit()
     await _safe_answer_query(query)
@@ -4677,18 +4706,9 @@ async def day_finished_list(update, context):
         if pair['id'] != pair_id:
             return await _safe_answer_query(query, '双群同步未开启', show_alert=True)
         start, end, items = await _arranged_today(db, bid, gid)
-        _, finished = _split_day_items(items)
-        page = _clamp_page(page, finished)
-        await _day_set_view(db, bid, gid, query.message.message_id, 'finished', page=page)
+        page = _clamp_page(page, items)
+        await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'list')
         await db.commit()
-        try:
-            await query.edit_message_text(
-                _day_finished_text(start, end, finished, page),
-                reply_markup=_day_finished_keyboard(pair['id'], finished, page),
-                parse_mode=HTML,
-            )
-        except TelegramError:
-            pass
     await _safe_answer_query(query)
 
 
@@ -4703,21 +4723,8 @@ async def open_day_finished_card(update, context):
             return
         gid, bid, uid, pair, original_id, card = got
         _, _, items = await _arranged_today(db, bid, gid)
-        _, finished = _split_day_items(items)
-        entry = await _day_view_of(db, bid, gid, query.message.message_id)
-        fpage = _clamp_page(entry.get('page') or 0, finished)
-        item = _day_item_from_card(card, original_id, items)
-        await _day_set_view(db, bid, gid, query.message.message_id, 'finpanel',
-                            original=original_id, origin='finpanel', page=fpage)
+        await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'panel', original_id, card)
         await db.commit()
-        try:
-            await query.edit_message_text(
-                _day_panel_text(item),
-                reply_markup=_day_panel_keyboard(pair['id'], original_id, item, from_finished=True, fin_page=fpage),
-                parse_mode=HTML,
-            )
-        except TelegramError:
-            pass
     await _safe_answer_query(query)
 
 
