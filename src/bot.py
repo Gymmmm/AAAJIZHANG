@@ -35,6 +35,112 @@ async def answer_arranged_card(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer()
 
 
+# ---------- B 群纯同步模式 / 关闭记账静默守卫 ----------
+import re as _re
+
+# B 群只放行 group_sync 的同步类命令（排卡 / 当日排卡 / 卡资料 / 纠错 在 B 群仍回复「仅限 A 群操作」）。
+_B_ALLOWED_TEXT = tuple(_re.compile(p) for p in (
+    r'^(?:绑定群组(?:\s+[A-Za-z0-9]+)?|同步状态|开启同步|关闭同步|解绑同步)$',
+    r'^同步$',
+    r'^删卡$',
+    r'^撤卡$',
+    r'^\s*纠错\s*$',
+    r'^排卡$',
+    r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$',
+    r'^(?:/当日排卡(?:@\w+)?|当日排卡)$',
+))
+
+# 记账相关指令：群未开启记账（group 不存在或 is_active=False）时一律静默。
+_LEDGER_TEXT = tuple(_re.compile(p) for p in (
+    r'^(昨日账单|今日账单|本月账单|上月账单|日报|月报)$',
+    r'^(开启结转|关闭结转)$',
+    r'^(撤销|撤销恢复|恢复)$',
+    r'^(撤销入款|撤销下发)$',
+    r'^(-\d|下发-\d)',
+    r'^(导出|导出账单|导出Excel)$',
+    r'^网页账单$',
+    r'^(查账单.+|我的账单)$',
+    r'^/我(?:@\w+)?$',
+    r'^(删除账单|删除全部账单|清除全部账单|清除今日账单)$',
+    r'^(结账|保存账单)$',
+    r'^\+0$',
+    r'^(账单|显示账单)$',
+    r'^(全部账单|账单汇总)$',
+    r'(?i)^P[+-]\d+',
+    r'^余额[+-]\d+',
+    r'^\+\d+',
+    r'^[^+*/\s]+?\+\d+',
+    r'^下发\d+',
+    r'^[^+*/\s]+?下发\d+',
+    r'^(入款样式|入款账单样式|入款账单样式配置)$',
+    r'^设置汇率',
+    r'^设置.+?汇率\s*\d+',
+    r'^设置费率',
+    r'^设置.+?费率\s*-?\d+',
+    r'^(查看费汇配置|费汇配置)$',
+    r'^删除.*?配置$',
+    r'^(设置实时汇率|开启实时汇率|关闭实时汇率)$',
+    r'^设置(入款|下发)条数\d+$',
+    r'^(显示模式1|显示模式2|显示模式3)$',
+    r'^设置币种[A-Z]+$',
+    r'^(记账置顶|置顶关闭|开启置顶|关闭置顶)$',
+    r'^(双币模式|单币模式)$',
+    r'^(纯净模式|显示回复人|显示入账人|显示操作人)$',
+    r'^(开启分类|关闭分类)$',
+    r'^(设置日切|关闭日切)',
+    r'^群组配置$',
+    r'^(添加操作[人员]|删除操作[人员]|显示操作人$|设置全员$|取消全员$)',
+    r'^(添加全局操作人|删除全局操作人|显示全局操作人$)',
+    r'^(设置分组|(设置代收|设置代付)$|拉停$)',
+    r'^(创建团队|团队列表$|归档团队)',
+))
+_LEDGER_CALLBACK = _re.compile(r'^(?:yamledger:|depstyle:)')
+
+
+def _is_group_chat(chat):
+    return bool(chat and chat.type in ('group', 'supergroup'))
+
+
+def _matches(patterns, text):
+    text = (text or '').strip()
+    return bool(text) and any(p.search(text) for p in patterns)
+
+
+async def _ledger_closed(gid):
+    from sqlalchemy import select
+    from .models import Group, get_db
+    async for db in get_db():
+        group = (await db.execute(select(Group).where(Group.group_id == gid))).scalar_one_or_none()
+        return group is None or not group.is_active
+    return True
+
+
+async def group_feature_guard(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """B 群只保留同步消息功能；其他群关闭记账后，记账类指令静默忽略。"""
+    chat = update.effective_chat
+    if not _is_group_chat(chat):
+        return
+    query = update.callback_query
+    if chat.id == group_sync.CARD_B_GROUP_ID:
+        if query is not None:
+            # Card / withdraw-confirm callbacks never reach this guard (excluded by pattern).
+            raise ApplicationHandlerStop
+        else:
+            msg = update.effective_message
+            text = (getattr(msg, 'text', None) or '') if msg else ''
+            if _matches(_B_ALLOWED_TEXT, text):
+                return
+        raise ApplicationHandlerStop
+    if query is not None:
+        if _LEDGER_CALLBACK.match(query.data or '') and await _ledger_closed(chat.id):
+            raise ApplicationHandlerStop
+        return
+    msg = update.effective_message
+    text = (getattr(msg, 'text', None) or '') if msg else ''
+    if _matches(_LEDGER_TEXT, text) and await _ledger_closed(chat.id):
+        raise ApplicationHandlerStop
+
+
 class AccountingBot:
     """记账机器人主类"""
 
@@ -89,6 +195,10 @@ class AccountingBot:
                                                privacy_summary.summarize), group=-4)
         application.add_handler(CallbackQueryHandler(privacy_summary.mark_reviewed,
                                 pattern=r'^yamprivacy:\d+$'))
+        # Runs after B-group card-reply relay (group -5); blocks everything else in B.
+        application.add_handler(MessageHandler(filters.ChatType.GROUPS, group_feature_guard), group=-3)
+        application.add_handler(CallbackQueryHandler(
+            group_feature_guard, pattern=r'^(?!(?:yamcard|yamday|yampause))'), group=-3)
         application.add_handler(MessageHandler(filters.ChatType.PRIVATE, basic.private_menu), group=-3)
         application.add_handler(MessageHandler(filters.Regex(r'^(昨日账单|今日账单|本月账单|上月账单|日报|月报)$'), billing.calendar_report))
         application.add_handler(MessageHandler(filters.Regex(r'^(开启结转|关闭结转)$'), billing.toggle_carry))
