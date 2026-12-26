@@ -529,6 +529,44 @@ async def request_pause_button(update, context):
         except TelegramError:
             pass
 
+async def _deliver_withdraw_feedback(bot, request, feedback, reply_to) -> bool:
+    """Deliver the A-group "🔴 已撤卡" receipt reliably.
+
+    1) reply under the A master card (allow_sending_without_reply=True);
+    2) if that fails for ANY Telegram error (reply target deleted/invalid, etc.),
+       send the same receipt to A without reply_to_message_id;
+    3) if A refuses a new message, fall back to editing the A "撤卡通知已发送"
+       notice into the receipt.
+    Every failure is logged so the cause is visible in journalctl.
+    """
+    chat_id = request['source']
+    if reply_to:
+        try:
+            await bot.send_message(
+                chat_id=chat_id, text=feedback,
+                reply_to_message_id=reply_to, allow_sending_without_reply=True)
+            return True
+        except TelegramError as exc:
+            logger.warning('Withdraw receipt reply in A failed (%s: %s); retrying without reply',
+                           type(exc).__name__, exc)
+    try:
+        await bot.send_message(chat_id=chat_id, text=feedback)
+        return True
+    except TelegramError as exc:
+        logger.warning('Withdraw receipt plain send to A failed (%s: %s)', type(exc).__name__, exc)
+    a_notice = request.get('a_notice')
+    if a_notice:
+        try:
+            await bot.edit_message_text(chat_id=chat_id, message_id=a_notice, text=feedback)
+            return True
+        except TelegramError as exc:
+            if 'not modified' in str(exc).lower():
+                return True
+            logger.warning('Withdraw receipt edit of A notice %s failed (%s: %s)',
+                           a_notice, type(exc).__name__, exc)
+    return False
+
+
 async def confirm_pause(update, context):
     """Report a human's explicit stop confirmation back to the requesting group."""
     query = update.callback_query
@@ -571,11 +609,8 @@ async def confirm_pause(update, context):
             feedback = '🔴 已撤卡'
         reply_to = (src_card.get('notice') if isinstance(src_card, dict) and src_card.get('notice')
                     else request['original'])
-        try:
-            await context.bot.send_message(
-                chat_id=request['source'], text=feedback,
-                reply_to_message_id=reply_to, allow_sending_without_reply=True)
-        except TelegramError:
+        if not await _deliver_withdraw_feedback(context.bot, request, feedback, reply_to):
+            logger.error('Withdraw confirmation %s could not be delivered to A group %s', ident, request['source'])
             return await _safe_answer_query(query, '反馈未送达，请人工联系或重试。', show_alert=True)
         _cancel_withdraw_reminder(bid, ident)
         request['confirmed'] = True
@@ -584,16 +619,30 @@ async def confirm_pause(update, context):
         await _write(db, key, request)
         await db.commit()
         await _safe_answer_query(query, '已撤卡')
-        withdrawn_card = await _mark_card_withdrawn(db, context.bot, bid, request, pair)
+        # The confirmation is already committed: UI refresh failures on older/deleted
+        # copies must never abort the remaining refreshes.
+        withdrawn_card = False
+        try:
+            withdrawn_card = await _mark_card_withdrawn(db, context.bot, bid, request, pair)
+        except Exception as exc:
+            logger.warning('Withdraw card refresh failed (%s): %s', type(exc).__name__, exc)
         if not withdrawn_card and request.get('source_notice') and not isinstance(src_card, dict):
             try:
                 await _edit_card_by_id(context.bot, request['source'], request['source_notice'], feedback)
-            except TelegramError:
+            except Exception:
                 pass
         # Idempotently update ALL stored B-group reminder messages' buttons to 🔴 已撤卡 (keep text intact).
         for mid in valid_msgs:
             if mid:
-                await _set_markup_by_id(context.bot, gid, mid, done_markup)
+                try:
+                    await _set_markup_by_id(context.bot, gid, mid, done_markup)
+                except Exception as exc:
+                    logger.warning('Withdraw reminder markup refresh %s failed (%s): %s',
+                                   mid, type(exc).__name__, exc)
+        try:
+            await _refresh_day_lists(context.bot, db, bid, request['source'])
+        except Exception as exc:
+            logger.warning('当日排卡 refresh after withdraw failed (%s): %s', type(exc).__name__, exc)
 
 
 # ---------- Card issuance: 发「排卡」开始收录 ----------
