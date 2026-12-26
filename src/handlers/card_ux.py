@@ -1,0 +1,210 @@
+"""Centralized UX constants, status helpers, bank short names, and shared A/B card renderers."""
+import html
+import re
+
+HTML = 'HTML'
+
+# ---------- Business statuses ----------
+STATUS_ARRANGED = 'arranged'                  # 🟢 已排卡
+STATUS_DISPATCHED = 'dispatched'              # 🔵 已派单
+STATUS_WITHDRAW_PENDING = 'withdraw_pending'  # 🛑 撤卡待确认
+STATUS_WITHDRAWN = 'withdrawn'                # ⛔️ 已撤卡
+STATUS_COMPLETED = 'completed'                # ✅ 已完结
+STATUS_VOIDED = 'voided'                      # 🚫 已作废
+
+# ---------- Unified copy & emojis ----------
+WITHDRAWN_REMARK = '⛔️ 已撤卡'
+COMPLETED_REMARK = '✅ 已完结'
+VOIDED_REMARK = '🚫 已作废'
+ARRANGING_LABEL = '⌛ 排卡中'
+PRIORITY_SUFFIX = ' 麻烦优先安排'
+
+# Tier 5 (plain text, not bold)
+ARRANGE_NOTICE_TEXT = '📢 排卡通知\n已同步卡信息，请等待派单'
+
+# State-change guard toast (short plain text, no emoji/period)
+STATE_CHANGED_TOAST = '状态已变化，已为你刷新'
+
+# Legacy fallback templates when card metadata is absent
+WITHDRAW_SENT_TEXT = '已紧急通知 B 群'
+WITHDRAW_SENT_HTML = '<b>⛔️ 紧急撤卡通知已发送</b>\n等待 B 群确认，原消息未删除。'
+WITHDRAW_NOTICE_HTML = '<b>⛔️ 紧急撤卡，请立即确认</b>'
+
+# ---------- Short bank names (max 4 chars for narrow mobile buttons) ----------
+_SHORT_BANK_EXACT = {
+    '中国工商银行': '工行',
+    '工商银行': '工行',
+    '中国建设银行': '建行',
+    '建设银行': '建行',
+    '中国农业银行': '农行',
+    '农业银行': '农行',
+    '中国银行': '中行',
+    '交通银行': '交行',
+    '招商银行': '招行',
+    '中国邮政储蓄银行': '邮储',
+    '邮政储蓄银行': '邮储',
+    '邮储银行': '邮储',
+    '中国民生银行': '民生',
+    '民生银行': '民生',
+    '中国光大银行': '光大',
+    '光大银行': '光大',
+    '兴业银行': '兴业',
+    '中信银行': '中信',
+    '浦发银行': '浦发',
+    '上海浦东发展银行': '浦发',
+    '平安银行': '平安',
+    '华夏银行': '华夏',
+    '广发银行': '广发',
+    '北京银行': '北京',
+    '上海银行': '上海',
+    '湖北农村信用社': '湖北农信',
+    '农村信用社': '农信',
+    '农村商业银行': '农商',
+}
+
+
+def h(value) -> str:
+    """Escape dynamic text for parse_mode=HTML."""
+    return html.escape(str(value if value is not None else ''), quote=False)
+
+
+def short_bank_name(bank: str) -> str:
+    """Shorten bank names to <= 4 chars for list buttons so iPhone never truncates."""
+    raw = str(bank or '').strip()
+    if not raw:
+        return ''
+    if raw in _SHORT_BANK_EXACT:
+        return _SHORT_BANK_EXACT[raw]
+    # Check suffix/substring exact keys for common prefixes like "中国工商银行股份有限公司"
+    cleaned = re.sub(r'(?:股份有限公司|有限公司)$', '', raw).strip()
+    if cleaned in _SHORT_BANK_EXACT:
+        return _SHORT_BANK_EXACT[cleaned]
+    if cleaned.endswith('农村信用社'):
+        prefix = cleaned[:-5].removeprefix('中国').rstrip('省市')
+        return (prefix[:2] + '农信') if prefix else '农信'
+    if cleaned.endswith('农村商业银行'):
+        prefix = cleaned[:-6].removeprefix('中国').rstrip('省市')
+        return (prefix[:2] + '农商') if prefix else '农商'
+    if cleaned.endswith('农商银行'):
+        prefix = cleaned[:-4].removeprefix('中国').rstrip('省市')
+        return (prefix[:2] + '农商') if prefix else '农商'
+    if cleaned.startswith('中国'):
+        cleaned = cleaned[2:]
+    if cleaned.endswith('银行') and len(cleaned) > 2:
+        cleaned = cleaned[:-2]
+    return cleaned[:4]
+
+
+def compact_amount(amount: str) -> str:
+    """Compact amount for list row buttons (e.g. 5万内 -> 5万)."""
+    text = str(amount or '').strip()
+    if not text:
+        return '—'
+    text = re.sub(r'(?:以内|内)$', '', text).strip()
+    return text or '—'
+
+
+# ---------- Card state predicates ----------
+def is_withdrawn(card) -> bool:
+    if not isinstance(card, dict):
+        return False
+    return bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'))
+
+
+def is_completed(card) -> bool:
+    if not isinstance(card, dict):
+        return False
+    return bool(card.get('completed') or (card.get('data') or {}).get('completed'))
+
+
+def is_dispatched(card) -> bool:
+    if not isinstance(card, dict):
+        return False
+    return bool(card.get('dispatched') or (card.get('data') or {}).get('dispatched'))
+
+
+def is_closed(card) -> bool:
+    return is_withdrawn(card) or is_completed(card)
+
+
+def card_status(card, *, pending_withdraw: bool = False) -> str:
+    if isinstance(card, dict) and card.get('voided'):
+        return STATUS_VOIDED
+    if is_withdrawn(card):
+        return STATUS_WITHDRAWN
+    if is_completed(card):
+        return STATUS_COMPLETED
+    if pending_withdraw or (isinstance(card, dict) and card.get('pending_withdraw')):
+        return STATUS_WITHDRAW_PENDING
+    if is_dispatched(card):
+        return STATUS_DISPATCHED
+    return STATUS_ARRANGED
+
+
+def status_badge(status: str) -> str:
+    """Short status badge for 当日排卡 list rows and counts."""
+    return {
+        STATUS_ARRANGED: '🟢已排',
+        STATUS_DISPATCHED: '🔵已派',
+        STATUS_WITHDRAW_PENDING: '🛑撤卡待确认',
+        STATUS_WITHDRAWN: '⛔️已撤卡',
+        STATUS_COMPLETED: '✅已完结',
+        STATUS_VOIDED: '🚫已作废',
+    }.get(status, '🟢已排')
+
+
+def status_title(status: str) -> str:
+    """Full status label for operation panel header."""
+    return {
+        STATUS_ARRANGED: '🟢 已排卡',
+        STATUS_DISPATCHED: '🔵 已派单',
+        STATUS_WITHDRAW_PENDING: '🛑 撤卡待确认',
+        STATUS_WITHDRAWN: '⛔️ 已撤卡',
+        STATUS_COMPLETED: '✅ 已完结',
+        STATUS_VOIDED: '🚫 已作废',
+    }.get(status, '🟢 已排卡')
+
+
+def archive_status_dot(status: str) -> str:
+    """Trailing status dot for online cards in 卡资料 list."""
+    return {
+        STATUS_ARRANGED: '🟢',
+        STATUS_DISPATCHED: '🔵',
+        STATUS_WITHDRAW_PENDING: '🛑',
+    }.get(status, '')
+
+
+# ---------- Shared A/B card button label renderer ----------
+def card_status_button_label(
+    data,
+    *,
+    withdrawn: bool = False,
+    completed: bool = False,
+    dispatched: bool = False,
+) -> str:
+    """Single source of truth for A master card and B copy status/remark button text."""
+    data = data or {}
+    if withdrawn or data.get('withdrawn'):
+        return WITHDRAWN_REMARK
+    if completed or data.get('completed'):
+        return COMPLETED_REMARK
+    amount = str(data.get('金额') or '').strip()
+    note = str(data.get('备注') or '').strip()
+    shown = ' '.join(p for p in (note, amount) if p) or '—'
+    prio = f' ·{PRIORITY_SUFFIX}' if data.get('优先') else ''
+    if dispatched or data.get('dispatched'):
+        return f'🔵 已派单 · {shown}{prio}'
+    return f'🟢 {shown}{prio}'
+
+
+def withdraw_notice_html(summary: str = '', *, dispatched: bool = False) -> str:
+    """Tier 1 (dispatched) or Tier 2 (arranged) B-group emergency withdrawal notice."""
+    title = (
+        '🚨 紧急撤卡（已派单，请立即停单确认）'
+        if dispatched
+        else '⛔️ 紧急撤卡，请立即确认'
+    )
+    summary = str(summary or '').strip()
+    if summary:
+        return f'<b>{title}</b>\n{h(summary)}'
+    return f'<b>{title}</b>'

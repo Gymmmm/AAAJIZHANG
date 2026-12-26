@@ -29,10 +29,10 @@ logger = logging.getLogger(__name__)
 
 
 async def answer_arranged_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Acknowledge the disabled 已排 button so Telegram stops the loading spinner."""
+    """Acknowledge the disabled button safely so Telegram stops the loading spinner."""
     query = update.callback_query
     if query:
-        await query.answer()
+        await group_sync._safe_answer_query(query)
 
 
 # ---------- B 群纯同步模式 / 关闭记账静默守卫 ----------
@@ -44,7 +44,6 @@ _B_ALLOWED_TEXT = tuple(_re.compile(p) for p in (
     r'^同步$',
     r'^删卡$',
     r'^撤卡$',
-    r'^\s*纠错\s*$',
     r'^排卡$',
     r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$',
     r'^(?:/当日排卡(?:@\w+)?|当日排卡)$',
@@ -221,12 +220,13 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^同步$'), group_sync.sync_message))
         application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
         application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
-        application.add_handler(MessageHandler(filters.Regex(r'^\s*纠错\s*$'), group_sync.correct_card))
         application.add_handler(MessageHandler(filters.Regex(r'^排卡$'), group_sync.start_collect_card))
         application.add_handler(MessageHandler(filters.Regex(r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$'), group_sync.show_card_archive))
         application.add_handler(MessageHandler(filters.Regex(r'^(?:/当日排卡(?:@\w+)?|当日排卡)$'), group_sync.show_arranged_today))
         application.add_handler(CallbackQueryHandler(group_sync.view_card_archive, pattern=r'^yamcardview:\d+$'))
-        application.add_handler(CallbackQueryHandler(group_sync.show_archive_list, pattern=r'^yamcardlist$'))
+        application.add_handler(CallbackQueryHandler(group_sync.show_archive_list, pattern=r'^yamcardlist(?::\d+)?$'))
+        application.add_handler(CallbackQueryHandler(group_sync.close_card_archive, pattern=r'^yamcardarchiveclose$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_archive_input, pattern=r'^yamcardinputcancel$'))
         application.add_handler(CallbackQueryHandler(group_sync.delete_archive_prompt, pattern=r'^yamcarddel:\d+:[0-9a-f]{10}$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_archive_delete, pattern=r'^yamcarddelok:\d+:[0-9a-f]{10}$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_archive_delete, pattern=r'^yamcarddelno:\d+:[0-9a-f]{10}$'))
@@ -268,12 +268,28 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.day_resend_prompt, pattern=r'^yamdayresend:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_day_resend, pattern=r'^yamdayresendok:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_day_resend, pattern=r'^yamdayresendno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_complete_prompt, pattern=r'^yamdaydone:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_day_complete, pattern=r'^yamdaydoneok:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_day_complete, pattern=r'^yamdaydoneno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_remind_withdraw, pattern=r'^yamdayremind:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_finished_list, pattern=r'^yamdayfin:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.open_day_finished_card, pattern=r'^yamdayfincard:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_rearrange_prompt, pattern=r'^yamdayrearr:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_day_rearrange, pattern=r'^yamdayrearrok:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_day_rearrange, pattern=r'^yamdayrearrno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_amount_cancel, pattern=r'^yamdayamtcancel:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_withdrawn_noop, pattern=r'^yamcarddown$'))
+        application.add_handler(CallbackQueryHandler(group_sync.card_completed_noop, pattern=r'^yamcarddone$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_voided_noop, pattern=r'^yamcardvoid$'))
         # Card info collection after 排卡
         application.add_handler(MessageHandler(
             filters.ChatType.GROUPS & (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,
             group_sync.collect_card_info), group=-5)
+        application.add_handler(CallbackQueryHandler(group_sync.arrange_card_prompt, pattern=r'^yamcardarrprompt:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.arrange_card_cancel, pattern=r'^yamcardarrno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.void_card_prompt, pattern=r'^yamcardvoidprompt:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_void_card, pattern=r'^yamcardvoidok:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_void_card, pattern=r'^yamcardvoidno:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.arrange_card, pattern=r'^yamcardarr:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_card, pattern=r'^yamcardcancel$'))
         application.add_handler(CallbackQueryHandler(answer_arranged_card, pattern=r'^yamcardnoop$'))
