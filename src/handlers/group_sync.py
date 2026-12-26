@@ -2791,6 +2791,157 @@ def _relay_text(text: str):
     return f'<b>🔔 派单通知</b>\n{_h(body)}'
 
 
+# B-group reply `+<amount>` / `＋ <amount>` to a synced card: auto-ledger in A + auto-complete.
+_B_PLUS_LEDGER_RE = re.compile(r'^[+＋]\s*(\d+(?:\.\d+)?)\s*$')
+_B_PLUS_PREFIX_RE = re.compile(r'^\s*[+＋]')
+
+
+def _b_plus_amount(text: str):
+    """Strict `+<amount>`: leading +/＋, optional spaces, positive number, nothing else. None otherwise."""
+    from decimal import Decimal, InvalidOperation
+    m = _B_PLUS_LEDGER_RE.match((text or '').strip())
+    if not m:
+        return None
+    try:
+        value = Decimal(m.group(1))
+    except InvalidOperation:
+        return None
+    if value <= 0 or value >= Decimal('1000000000000'):
+        return None
+    if value != value.quantize(Decimal('0.01')):
+        return None
+    return value
+
+
+def _fmt_plus_amount(value) -> str:
+    text = format(value.normalize(), 'f')
+    return text
+
+
+async def _card_withdraw_pending(db, bid, a_gid, pair_id, original_id) -> bool:
+    ident = await _read(db, _key(bid, 'pause_source', pair_id, a_gid, original_id))
+    if not ident:
+        return False
+    req = await _read(db, _key(bid, 'pause', ident))
+    return isinstance(req, dict) and not req.get('confirmed')
+
+
+async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, card, card_key, amount):
+    """Record the deposit in A, complete the card, refresh buttons, send bill + 查账通知."""
+    from decimal import Decimal
+    from ..models import Group
+    from ..services.billing_service import BillingService
+    from ..services.exchange_service import ExchangeService
+    from .billing import current_bill
+    from .help_menu import bill_keyboard
+
+    async def _say(text):
+        try:
+            await msg.reply_text(text)
+        except TelegramError:
+            pass
+
+    if card.get('peer') not in (None, gid):
+        return
+    if not card.get('arranged') or card.get('voided'):
+        if card.get('voided'):
+            await _say('该卡已作废')
+        return
+    if _is_completed(card) or _is_withdrawn_state(card):
+        await _say('该卡已结束')
+        return
+    if (card.get('data') or {}).get('pending_withdraw') or card.get('pending_withdraw') \
+            or await _card_withdraw_pending(db, bid, a_gid, pair['id'], original_id):
+        await _say('该卡撤卡待确认，暂不入账')
+        return
+    receipt = _key(bid, 'bautobill', gid, msg.message_id)
+    if await _read(db, receipt) or await _read(db, _key(bid, 'brelay', gid, msg.message_id)):
+        return
+    group = await db.scalar(select(Group).where(Group.group_id == a_gid))
+    if not group or not group.is_active:
+        await _say('A 群记账未开启，未入账')
+        return
+    rate = group.exchange_rate
+    if group.real_time_rate:
+        live = await ExchangeService.get_okex_usdt_price()
+        if live is None:
+            await _say('实时汇率暂不可用，本次未入账')
+            return
+        rate = Decimal(str(live))
+    user = getattr(msg, 'from_user', None)
+    sender_id = getattr(user, 'id', 0) or 0
+    sender_name = (getattr(user, 'full_name', None) or getattr(user, 'first_name', None)
+                   or getattr(user, 'username', None) or 'B群同步')
+    sender_username = getattr(user, 'username', None)
+    name = str((card.get('data') or {}).get('姓名') or '').strip() or '卡片'
+    # Claim this B message first (unique settings key) so a redelivery can never bill twice.
+    await _write(db, receipt, {'id': pair['id'], 'card': original_id, 'amount': str(amount), 'state': 'pending'})
+    await db.commit()
+    try:
+        trans = await BillingService.create_transaction(
+            db=db, group_id=a_gid,
+            user_id=sender_id, username=sender_username, first_name=sender_name,
+            operator_id=sender_id, operator_username=sender_username, operator_first_name=sender_name,
+            transaction_type='deposit', amount=amount, currency='CNY',
+            exchange_rate=rate, fee_rate=group.fee_rate,
+            note=f'B群同步 {name}', message_id=None, is_correction=False)
+    except Exception:
+        logger.exception('B-group +amount ledger failed')
+        trans = None
+    if trans is None:
+        await _write(db, receipt, None)
+        await db.commit()
+        await _say('入账失败，请在 A 群手动加账')
+        return
+    card = await _read(db, card_key) or card
+    data = dict(card.get('data') or {})
+    data['completed'] = True
+    card['data'] = data
+    card['completed'] = True
+    card['closed_at'] = time.time()
+    await _write(db, card_key, card)
+    await _write(db, receipt, {'id': pair['id'], 'card': original_id, 'amount': str(amount),
+                               'state': 'done', 'transaction': trans.id})
+    await db.commit()
+    await _refresh_all_card_buttons(
+        context.bot, a_gid, gid, card.get('id') or pair['id'], original_id, card)
+    await _refresh_day_lists(context.bot, db, bid, a_gid)
+    try:
+        body = await current_bill(db, group, bid)
+        sent = None
+        while body:
+            end = min(3800, len(body))
+            if len(body) > end:
+                split = body.rfind('\n', 0, end)
+                if split > 0:
+                    end = split
+            chunk, body = body[:end], body[end:].lstrip('\n')
+            if not body:
+                piece = await context.bot.send_message(chat_id=a_gid, text=chunk, reply_markup=bill_keyboard())
+            else:
+                piece = await context.bot.send_message(chat_id=a_gid, text=chunk)
+            if sent is None:
+                sent = piece
+        if sent is not None and getattr(sent, 'message_id', None):
+            await BillingService.bind_reply(db, trans, sent.message_id)
+        if group.pin_enabled and sent is not None:
+            try:
+                await context.bot.pin_chat_message(chat_id=a_gid, message_id=sent.message_id,
+                                                   disable_notification=True)
+            except Exception:
+                pass
+    except Exception:
+        logger.exception('B-group +amount bill notice failed')
+    notice = card.get('notice') or original_id
+    try:
+        await context.bot.send_message(
+            chat_id=a_gid,
+            text=f'📢 查账通知\n{_h(name)} +{_fmt_plus_amount(amount)}\n注意查账，稍等补发水单',
+            reply_to_message_id=notice, allow_sending_without_reply=True)
+    except TelegramError:
+        pass
+
+
 async def relay_b_card_reply(update, context):
     """B group replies to a synced card -> relay amount (and region) under the A-group card."""
     if not _group(update):
@@ -2821,6 +2972,13 @@ async def relay_b_card_reply(update, context):
             return  # replied message is not a synced card in B
         # Any B copy counts: the current binding, an earlier resend, or a reverse mapping kept from before.
         if replied.message_id not in _b_note_ids(card) and mapped.get('message') != original_id:
+            return
+        if _B_PLUS_PREFIX_RE.match(text):
+            # Leading +/＋ always means ledger, never dispatch. Invalid forms are ignored.
+            plus_amount = _b_plus_amount(text)
+            if plus_amount is None:
+                return
+            await _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, card, card_key, plus_amount)
             return
         if card.get('voided'):
             try:
