@@ -623,14 +623,14 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
         text, kb = self.notices[-1]
         labels = [b.text for row in kb.inline_keyboard for b in row]
         self.assertTrue(any('张三' in l for l in labels))
-        self.assertIn('录入新卡', labels)
+        self.assertIn('➕ 录入新卡', labels)
         self.assertTrue(await self.pending())  # typing new info still works
 
     async def test_paika_without_saved_identities_original_flow(self):
         await self.call(group_sync.start_collect_card, '排卡')
         text, kb = self.notices[-1]
         self.assertIsNone(kb)
-        self.assertIn('请发送发卡信息', text)
+        self.assertIn('请直接发送：', text)
 
     async def test_name_then_confirm_generates_card_with_last_amount(self):
         await self.make_card(amount='金额 10万内', photo='PHS')
@@ -698,7 +698,7 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
         code = re.search(r'[0-9A-F]{12}', u.reply_text.call_args.args[0]).group()
         await self.call_in(group_sync.manage_sync, -5126602361, '绑定群组 ' + code)
         m = await self.call_in(group_sync.start_collect_card, -4901575022, '排卡')
-        self.assertIn('请发送发卡信息', m.reply_text.call_args.args[0])
+        self.assertIn('请直接发送：', m.reply_text.call_args.args[0])
         async with self.sessions() as db:
             self.assertIsNotNone(await group_sync._read(db, 'group_sync:900:card_pending:-4901575022:100'))
 
@@ -1112,7 +1112,7 @@ class IdentityLabelBankTests(ArchiveAndQuickSelectTests):
         await self._seed_two()
         await self.call(group_sync.start_collect_card, '排卡')
         labels = [b.text for row in self.notices[-1][1].inline_keyboard for b in row]
-        self.assertEqual(labels, ['张自尧（湖北农村信用社）', '杨麒麟（工商银行）', '录入新卡'])
+        self.assertEqual(labels, ['张自尧 · 湖北农信', '杨麒麟 · 工行', '➕ 录入新卡', '取消'])
         for l in labels:
             self.assertNotIn('8405', l)
             self.assertNotIn('7184', l)

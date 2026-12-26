@@ -1943,10 +1943,51 @@ async def _apply_archive_edit(db, context, msg, bid, gid, uid, edit_key, edit) -
     return True
 
 
-def _saved_identity_keyboard(items):
-    rows = [[InlineKeyboardButton(_identity_label(x), callback_data=f'yamcardsel:{i}')]
-            for i, x in enumerate(items[:30])]
-    rows.append([InlineKeyboardButton('录入新卡', callback_data='yamcardnew')])
+PAIKA_ENTRY_TEXT = (
+    '<b>💳 排卡</b>\n\n'
+    '请选择已保存卡，或点「录入新卡」\n'
+    '也可直接发送：\n'
+    '· 卡信息\n'
+    '· 身份证照片\n'
+    '· 金额\n\n'
+    '30 分钟内有效'
+)
+PAIKA_PAGE_SIZE = 6  # 2 columns x 3 rows
+
+
+def _paika_card_label(item) -> str:
+    """排卡 entry button: 姓名 · 银行简称 (short bank name, never card digits)."""
+    item = item or {}
+    name = (item.get('姓名') or '').strip()
+    bank = _short_bank_name(_card_bank(item))
+    if name and bank:
+        return f'{name} · {bank}'
+    return name or bank or '未命名'
+
+
+def _paika_pages(items) -> int:
+    return max(1, (len(items) + PAIKA_PAGE_SIZE - 1) // PAIKA_PAGE_SIZE)
+
+
+def _saved_identity_keyboard(items, page=0):
+    """排卡 entry: 2-column saved cards (6 per page), optional pager, [➕ 录入新卡] [取消]."""
+    items = list(items or [])
+    pages = _paika_pages(items)
+    page = min(max(int(page or 0), 0), pages - 1)
+    lo = page * PAIKA_PAGE_SIZE
+    buttons = [InlineKeyboardButton(_paika_card_label(x), callback_data=f'yamcardsel:{i}')
+               for i, x in enumerate(items[lo:lo + PAIKA_PAGE_SIZE], lo)]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    if pages > 1:
+        rows.append([
+            InlineKeyboardButton('‹ 上一页', callback_data=f'yamcardpickpage:{max(0, page - 1)}'),
+            InlineKeyboardButton(f'{page + 1}/{pages}', callback_data='yamcardpicknoop'),
+            InlineKeyboardButton('下一页 ›', callback_data=f'yamcardpickpage:{min(pages - 1, page + 1)}'),
+        ])
+    rows.append([
+        InlineKeyboardButton('➕ 录入新卡', callback_data='yamcardnew'),
+        InlineKeyboardButton('取消', callback_data='yamcardpickcancel'),
+    ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -2008,6 +2049,59 @@ def _cb_index(query):
         return int(query.data.split(':')[1])
     except (ValueError, IndexError, AttributeError):
         return None
+
+
+async def paika_entry_page(update, context):
+    """‹ 上一页 / 下一页 › on the 排卡 entry: re-render that page in place."""
+    query = update.callback_query
+    if not query:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        try:
+            page = int(query.data.split(':')[1])
+        except (ValueError, IndexError, AttributeError):
+            page = 0
+        items = await _load_archive(db, bid, gid)
+    if not items:
+        return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+    try:
+        await query.edit_message_reply_markup(reply_markup=_saved_identity_keyboard(items, page))
+    except TelegramError:
+        pass  # same page / unchanged markup: answer quietly
+    await _safe_answer_query(query)
+
+
+async def paika_entry_noop(update, context):
+    """[1/2] page indicator on the 排卡 entry: acknowledge only."""
+    query = update.callback_query
+    if query:
+        await _safe_answer_query(query)
+
+
+async def cancel_paika_entry(update, context):
+    """[取消] on the 排卡 entry: clear this user's pending 排卡 session and mark 已取消."""
+    query = update.callback_query
+    if not query or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        await _write(db, _key(bid, 'card_pending', gid, uid), None)
+        await db.commit()
+    try:
+        await query.edit_message_text('已取消')
+    except TelegramError:
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError:
+            pass
+    await _safe_answer_query(query, '已取消')
 
 
 async def select_saved_identity(update, context):
@@ -2179,9 +2273,7 @@ async def start_collect_card(update, context):
                     'data': {}, 'has_photo': False, 'amount': None})
                 await db.commit()
                 return await msg.reply_text(
-                    '<b>💳 排卡</b>\n\n请选择已保存的卡资料，或点击「录入新卡」；\n'
-                    '也可以直接发送新的卡信息、身份证照片和金额。\n'
-                    '30 分钟内有效。',
+                    PAIKA_ENTRY_TEXT,
                     reply_markup=_saved_identity_keyboard(saved), parse_mode=HTML)
         pending = {'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                    'data': {}, 'has_photo': False, 'amount': None}
@@ -2201,8 +2293,12 @@ async def start_collect_card(update, context):
             await msg.reply_text(_missing_text(missing), parse_mode=HTML)
         else:
             await msg.reply_text(
-                '<b>💳 排卡</b>\n\n请发送发卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片（图片或文件）和金额。\n'
-                '三项齐全后才会生成卡片，30 分钟内有效。', parse_mode=HTML)
+                '<b>💳 排卡</b>\n\n'
+                '请直接发送：\n'
+                '· 卡信息\n'
+                '· 身份证照片\n'
+                '· 金额\n\n'
+                '30 分钟内有效', parse_mode=HTML)
 
 
 async def collect_card_info(update, context):
