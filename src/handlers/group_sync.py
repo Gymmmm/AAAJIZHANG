@@ -2005,10 +2005,17 @@ def _identity_summary_text(item) -> str:
     return '\n'.join(lines)
 
 def _confirm_keyboard(index):
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton('✅ 确认排卡', callback_data=f'yamcardok:{index}'),
-        InlineKeyboardButton('✏️ 修改金额', callback_data=f'yamcardedit:{index}'),
-    ]])
+    """排卡 saved-card confirmation: [✅ 确认排卡] [✏️ 修改金额] / [‹ 返回] [取消]."""
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton('✅ 确认排卡', callback_data=f'yamcardok:{index}'),
+            InlineKeyboardButton('✏️ 修改金额', callback_data=f'yamcardedit:{index}'),
+        ],
+        [
+            InlineKeyboardButton('‹ 返回', callback_data=f'yamcardpickback:{index}'),
+            InlineKeyboardButton('取消', callback_data='yamcardpickcancel'),
+        ],
+    ])
 
 
 async def _identity_pending(db, bid, pair, item, uid_amount=None):
@@ -2102,6 +2109,42 @@ async def cancel_paika_entry(update, context):
         except TelegramError:
             pass
     await _safe_answer_query(query, '已取消')
+
+
+async def back_to_paika_entry(update, context):
+    """[‹ 返回] on the saved-card confirmation: restore the 排卡 entry list on that card's page."""
+    query = update.callback_query
+    if not query:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        index = _cb_index(query) or 0
+        items = await _load_archive(db, bid, gid)
+        if not items:
+            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await _safe_answer_query(query, '双群同步未开启，无法排卡。', show_alert=True)
+        # Keep an in-progress collection; otherwise make sure direct typing still works.
+        pending_key = _key(bid, 'card_pending', gid, uid)
+        pending = await _read(db, pending_key)
+        if (not isinstance(pending, dict) or pending.get('pair') != pair['id']
+                or pending.get('expires', 0) + CARD_PENDING_GRACE < time.time()):
+            await _write(db, pending_key, {
+                'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+                'data': {}, 'has_photo': False, 'amount': None})
+            await db.commit()
+    page = max(0, index) // PAIKA_PAGE_SIZE
+    try:
+        await query.edit_message_text(PAIKA_ENTRY_TEXT,
+                                      reply_markup=_saved_identity_keyboard(items, page),
+                                      parse_mode=HTML)
+    except TelegramError:
+        pass
+    await _safe_answer_query(query)
 
 
 async def select_saved_identity(update, context):
