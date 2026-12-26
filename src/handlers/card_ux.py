@@ -175,6 +175,66 @@ def archive_status_dot(status: str) -> str:
 
 
 # ---------- Shared A/B card button label renderer ----------
+def card_remark_button_label(data) -> str:
+    """Right-hand remark/limit button. Empty string means there is no remark to show."""
+    data = data or {}
+    amount = str(data.get('金额') or '').strip()
+    note = str(data.get('备注') or '').strip()
+    extra = str(data.get('B备注') or '').strip()
+    shown = ' '.join(p for p in (amount, note, extra) if p)
+    if shown and data.get('优先'):
+        return f'🌟 {shown}'
+    return shown
+
+
+def card_status_left_label(
+    data,
+    *,
+    withdrawn: bool = False,
+    completed: bool = False,
+    dispatched: bool = False,
+    pending_withdraw: bool = False,
+    voided: bool = False,
+) -> str:
+    """Left-hand status button. Status only; remark stays on the right."""
+    data = data or {}
+    if voided or data.get('voided'):
+        return VOIDED_REMARK
+    if withdrawn or data.get('withdrawn'):
+        return WITHDRAWN_REMARK
+    if completed or data.get('completed'):
+        return COMPLETED_REMARK
+    if pending_withdraw or data.get('pending_withdraw'):
+        label = '🛑 撤卡待确认'
+    elif dispatched or data.get('dispatched'):
+        label = '🔵 已派单'
+    else:
+        label = '🟢 已排卡'
+    if data.get('优先') and not card_remark_button_label(data):
+        return f'🌟 {label}'
+    return label
+
+
+def card_status_button_row(
+    data,
+    *,
+    withdrawn: bool = False,
+    completed: bool = False,
+    dispatched: bool = False,
+    pending_withdraw: bool = False,
+    voided: bool = False,
+) -> list:
+    """One row: [status] [remark] when a remark/limit exists, otherwise [status] only."""
+    left = card_status_left_label(
+        data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
+        pending_withdraw=pending_withdraw, voided=voided,
+    )
+    remark = card_remark_button_label(data)
+    if remark:
+        return [left, remark]
+    return [left]
+
+
 def card_status_button_label(
     data,
     *,
@@ -182,19 +242,9 @@ def card_status_button_label(
     completed: bool = False,
     dispatched: bool = False,
 ) -> str:
-    """Single source of truth for A master card and B copy status/remark button text."""
-    data = data or {}
-    if withdrawn or data.get('withdrawn'):
-        return WITHDRAWN_REMARK
-    if completed or data.get('completed'):
-        return COMPLETED_REMARK
-    amount = str(data.get('金额') or '').strip()
-    note = str(data.get('备注') or '').strip()
-    shown = ' '.join(p for p in (note, amount) if p) or '—'
-    prio = f' ·{PRIORITY_SUFFIX}' if data.get('优先') else ''
-    if dispatched or data.get('dispatched'):
-        return f'🔵 已派单 · {shown}{prio}'
-    return f'🟢 {shown}{prio}'
+    """Toast text for a card status button. Status wording only."""
+    return card_status_left_label(
+        data, withdrawn=withdrawn, completed=completed, dispatched=dispatched)
 
 
 def withdraw_notice_html(summary: str = '', *, dispatched: bool = False) -> str:

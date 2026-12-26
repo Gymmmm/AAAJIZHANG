@@ -42,6 +42,7 @@ from .card_ux import (
     status_title as _status_title,
     archive_status_dot as _archive_status_dot,
     card_status_button_label as _card_status_button_label,
+    card_status_button_row as _card_status_button_row,
     withdraw_notice_html as _withdraw_notice_html,
 )
 
@@ -823,12 +824,24 @@ def _remark_label(data, withdrawn=False, completed=False, dispatched=False) -> s
         data, withdrawn=withdrawn, completed=completed, dispatched=dispatched)
 
 
-def _b_note_keyboard(pair_id, original_id, data, withdrawn=False, completed=False, dispatched=False):
-    '''Shared B-group card status/remark button (identical text to A master card).'''
+def _status_remark_row(labels, left_callback, right_callback=None):
+    """Build one row: left status, optional right remark. Both buttons only toast."""
+    buttons = [InlineKeyboardButton(labels[0], callback_data=left_callback)]
+    if len(labels) > 1:
+        buttons.append(InlineKeyboardButton(labels[1], callback_data=right_callback or left_callback))
+    return [buttons]
+
+
+def _b_note_keyboard(pair_id, original_id, data, withdrawn=False, completed=False, dispatched=False,
+                     pending_withdraw=False, voided=False):
+    '''Shared B-group card buttons: left status, right remark. Identical to the A master card.'''
     data = data or {}
-    label = _remark_label(data, withdrawn=withdrawn, completed=completed, dispatched=dispatched)
-    return InlineKeyboardMarkup([[InlineKeyboardButton(
-        label, callback_data=f'yamcardnote:{pair_id}:{original_id}')]])
+    labels = _card_status_button_row(
+        data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
+        pending_withdraw=pending_withdraw, voided=voided or bool(data.get('voided')),
+    )
+    cb = f'yamcardnote:{pair_id}:{original_id}'
+    return InlineKeyboardMarkup(_status_remark_row(labels, cb))
 
 
 def _b_remark(data: dict) -> str:
@@ -875,9 +888,14 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=Non
     if amount is not None and '金额' not in data:
         data['金额'] = amount
     if withdrawn or data.get('withdrawn'):
-        return InlineKeyboardMarkup([[InlineKeyboardButton(WITHDRAWN_REMARK, callback_data='yamcarddown')]])
+        labels = _card_status_button_row(data, withdrawn=True)
+        return InlineKeyboardMarkup(_status_remark_row(labels, 'yamcarddown'))
     if completed or data.get('completed'):
-        return InlineKeyboardMarkup([[InlineKeyboardButton(COMPLETED_REMARK, callback_data='yamcarddone')]])
+        labels = _card_status_button_row(data, completed=True)
+        return InlineKeyboardMarkup(_status_remark_row(labels, 'yamcarddone'))
+    if data.get('voided'):
+        labels = _card_status_button_row(data, voided=True)
+        return InlineKeyboardMarkup(_status_remark_row(labels, 'yamcardvoid'))
     if not arranged:
         if record_only:
             return InlineKeyboardMarkup([[
@@ -890,9 +908,12 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=Non
                 InlineKeyboardButton('作废重录', callback_data=f'yamcardvoidprompt:{pair_id}:{msg_id}'),
             ],
         ])
-    # Arranged master card: single row matching B copy button text identically.
-    label = _remark_label(data, withdrawn=withdrawn, completed=completed, dispatched=dispatched)
-    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f'yamcardnote:{pair_id}:{msg_id}')]])
+    # Arranged master card: left status, right remark, identical to the B copy.
+    labels = _card_status_button_row(
+        data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
+        pending_withdraw=bool(data.get('pending_withdraw')),
+    )
+    return InlineKeyboardMarkup(_status_remark_row(labels, f'yamcardnote:{pair_id}:{msg_id}'))
 
 
 def _arrange_confirm_keyboard(pair_id: str, msg_id: int):
@@ -916,8 +937,9 @@ def _void_confirm_keyboard(pair_id: str, msg_id: int):
     ]])
 
 
-def _voided_card_keyboard():
-    return InlineKeyboardMarkup([[InlineKeyboardButton(VOIDED_REMARK, callback_data='yamcardvoid')]])
+def _voided_card_keyboard(data=None):
+    labels = _card_status_button_row(data or {}, voided=True)
+    return InlineKeyboardMarkup(_status_remark_row(labels, 'yamcardvoid'))
 
 
 def _withdraw_confirm_keyboard(pair_id, msg_id):
@@ -2288,7 +2310,7 @@ async def confirm_void_card(update, context):
         await _write(db, key, card)
         await _clear_amount_edits(db, bid, gid, original_id)
         await db.commit()
-    await _set_query_markup(query, _voided_card_keyboard())
+    await _set_query_markup(query, _voided_card_keyboard(card.get('data') or {}))
     try:
         await context.bot.send_message(
             chat_id=gid, text='请重新发送图片和资料',
@@ -4896,7 +4918,7 @@ async def correct_card(update, context):
                 'data': {}, 'has_photo': False, 'amount': None})
             await db.commit()
             if card.get('notice'):
-                await _set_markup_by_id(context.bot, gid, card['notice'], _voided_card_keyboard())
+                await _set_markup_by_id(context.bot, gid, card['notice'], _voided_card_keyboard(card.get('data') or {}))
             return await msg.reply_text('<b>🚫 已作废原卡</b>\n请重新发送卡信息、身份证照片和金额进行录入。', parse_mode=HTML)
         # Case C: already withdrawn -> open fresh collection directly
         if _is_withdrawn(card):
