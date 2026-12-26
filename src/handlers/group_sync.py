@@ -3103,6 +3103,7 @@ async def _arranged_today(db, bid, gid, now=None):
                 target_set.add(mapped.get('message'))
     active = []
     finished = []
+    finished_all = []  # every closed record, regardless of business-day window
     for row in rows:
         try:
             card = json.loads(row.value) if row.value else None
@@ -3145,12 +3146,22 @@ async def _arranged_today(db, bid, gid, now=None):
             'status': status,
         }
         if withdrawn or completed:
+            finished_all.append(item)
             if lo <= closed_at < hi:
                 finished.append(item)
         else:
             # Online cards carry over across 19:00 cutoff (keeping priority, status, tags).
             if ts < hi:
                 active.append(item)
+    # A newer record of the same card (姓名+银行) supersedes older ones. Once the latest
+    # record is ✅ 已完结 / ⛔️ 已撤卡, older records that were never closed must NOT
+    # resurface as 🟢 已排卡 in the online list.
+    latest_original = {}
+    for item in sorted(active + finished_all, key=lambda x: (x.get('ts') or 0, x['original'])):
+        key = _name_bank_key(item.get('data')) or f"#{item['original']}"
+        latest_original[key] = item['original']
+    active = [x for x in active
+              if latest_original.get(_name_bank_key(x.get('data')) or f"#{x['original']}") == x['original']]
     active = _sort_active_items(_dedupe_by_name(active))
     finished.sort(key=lambda x: x.get('closed_at') or x['ts'], reverse=True)
     return start, end, active + finished

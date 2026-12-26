@@ -449,6 +449,43 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         await group_sync.arrange_card(u_ar, self.ctx)
         self.assertEqual(q_ar.answers[-1][0], '已排卡')
 
+
+    async def test_completed_latest_card_does_not_resurrect_older_duplicate(self):
+        """Live bug: older never-closed 张自尧 record (746) resurfaced as 🟢已排 after the
+        latest 张自尧 card (770) was dispatched and then ✅ 完结."""
+        now = time.time()
+        # Older duplicate, never marked closed (legacy record)
+        await self._seed_card(oid=746, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=748,
+                              arranged=True, arranged_at=now - 5400)
+        # Latest record: dispatched, then completed by A
+        await self._seed_card(oid=770, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=826,
+                              arranged=True, dispatched=True, completed=True,
+                              arranged_at=now - 600, closed_at=now - 60)
+        # Legacy older record without arranged_at, never closed
+        await self._seed_card(oid=730, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=732,
+                              arranged=True, arranged_at=now - 7000)
+        await self._seed_card(oid=774, name='杨麒麟', bank='工商银行', amount='10万内', b_mid=827,
+                              arranged=True, arranged_at=now - 500)
+        async with db_mod.AsyncSessionLocal() as db:
+            start, end, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
+        active, finished = group_sync._split_day_items(items)
+        self.assertEqual([(x['original'], x['status']) for x in active], [(774, 'arranged')])
+        self.assertIn(770, [x['original'] for x in finished])
+        header = group_sync._arranged_today_text(start, end, items)
+        self.assertIn('🟢已排 1', header)
+        self.assertNotIn('张自尧', ''.join(group_sync._day_row_label(i, x) for i, x in enumerate(active, 1)))
+
+    async def test_latest_dispatched_duplicate_shows_dispatched_only(self):
+        now = time.time()
+        await self._seed_card(oid=746, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=748,
+                              arranged=True, arranged_at=now - 5400)
+        await self._seed_card(oid=770, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=826,
+                              arranged=True, dispatched=True, arranged_at=now - 600)
+        async with db_mod.AsyncSessionLocal() as db:
+            _, _, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
+        active, _ = group_sync._split_day_items(items)
+        self.assertEqual([(x['original'], x['status']) for x in active], [(770, 'dispatched')])
+
     def test_correct_command_removed_from_bot(self):
         self.assertFalse(any(p.search('纠错') for p in _B_ALLOWED_TEXT))
 
