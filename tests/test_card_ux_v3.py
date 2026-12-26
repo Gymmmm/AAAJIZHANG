@@ -406,9 +406,9 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(btn_texts(q_v.edits[-1]['reply_markup']), [['‹ 返回列表']])
 
 
-    async def test_sort_order_19h_carryover_and_zero_count_omission(self):
+    async def test_sort_order_19h_clean_cutoff_and_zero_count_omission(self):
         now = time.time()
-        # Online card arranged 30 hours ago (before yesterday's 19:00 cutoff) MUST carry over!
+        # 全部切: online card arranged 30 hours ago (before the 19:00 cutoff) must NOT carry over.
         await self._seed_card(oid=810, name='旧在线', bank='中国农业银行', amount='5万内', b_mid=910,
                               arranged=True, dispatched=True, arranged_at=now - 30 * 3600)
         # Old finished card from 30 hours ago MUST NOT appear in today's finished list
@@ -423,10 +423,12 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         async with db_mod.AsyncSessionLocal() as db:
             start, end, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
         active, finished = group_sync._split_day_items(items)
-        self.assertEqual([x['data']['姓名'] for x in active], ['优先卡', '普通卡', '旧在线'])
+        self.assertEqual([x['data']['姓名'] for x in active], ['优先卡', '普通卡'])
         self.assertEqual(len(finished), 0)
         hdr = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('🟢已排卡 2 · 🔵已派单 1', hdr)
+        self.assertIn('🟢已排卡 2', hdr)
+        self.assertNotIn('🔵已派单', hdr)
+        self.assertNotIn('旧在线', hdr)
         self.assertNotIn('🛑撤卡待确认', hdr)
 
     async def test_amount_preset_and_plain_number_other_and_record_only_then_arrange(self):
@@ -540,3 +542,57 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CardCleanCutoffTests(CardUxV3Tests):
+    """全部切: cards arranged before the latest 19:00 leave 当日排卡 and stop locking 卡资料."""
+
+    async def _archive(self, name, bank, number='6228480000000001234'):
+        async with db_mod.AsyncSessionLocal() as db:
+            await group_sync._archive_card(db, self.bot.id, self.a_gid, {
+                '姓名': name, '银行': bank, '卡号': number,
+                '开户行': f'{bank}营业部', '金额': '5万内',
+            }, {'photo_file_id': 'photo_123', 'photo_type': 'photo'})
+
+    async def test_previous_window_online_card_not_listed_and_not_locking_archive(self):
+        now = time.time()
+        start, _ = group_sync._business_window()
+        before = start.timestamp() - 3600  # arranged before the latest 19:00 cutoff, never closed
+        await self._seed_card(oid=830, name='昨日在线', bank='中国农业银行', amount='5万内', b_mid=930,
+                              arranged=True, arranged_at=before)
+        await self._seed_card(oid=831, name='今日在线', bank='交通银行', amount='3万内', b_mid=931,
+                              arranged=True, arranged_at=now - 60)
+        async with db_mod.AsyncSessionLocal() as db:
+            k = group_sync._key(self.bot.id, 'card', self.a_gid, 831)
+            c = await group_sync._read(db, k)
+            c['data']['卡号'] = '6228480000000009999'
+            await group_sync._write(db, k, c)
+            await db.commit()
+        await self._archive('昨日在线', '中国农业银行')
+        await self._archive('今日在线', '交通银行', '6228480000000009999')
+        async with db_mod.AsyncSessionLocal() as db:
+            _, _, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
+            archive = await group_sync._load_archive(db, self.bot.id, self.a_gid)
+            smap = await group_sync._archive_online_status_map(db, self.bot.id, self.a_gid, archive)
+            by_name = {a['姓名']: i for i, a in enumerate(archive)}
+            old_locked = await group_sync._has_active_arranged_card(
+                db, self.bot.id, self.a_gid, archive[by_name['昨日在线']])
+            today_locked = await group_sync._has_active_arranged_card(
+                db, self.bot.id, self.a_gid, archive[by_name['今日在线']])
+            # Historical record is kept in SQLite.
+            kept = await group_sync._read(db, group_sync._key(self.bot.id, 'card', self.a_gid, 830))
+        self.assertEqual([x['data']['姓名'] for x in items], ['今日在线'])
+        self.assertNotIn(by_name['昨日在线'], smap)
+        self.assertIn(by_name['今日在线'], smap)
+        self.assertFalse(old_locked)
+        self.assertTrue(today_locked)
+        self.assertTrue(kept and kept.get('arranged'))
+
+    async def test_previous_window_card_closed_today_not_listed(self):
+        start, _ = group_sync._business_window()
+        await self._seed_card(oid=840, name='昨日完结', bank='中国银行', amount='5万内', b_mid=940,
+                              arranged=True, completed=True,
+                              arranged_at=start.timestamp() - 7200, closed_at=start.timestamp() + 60)
+        async with db_mod.AsyncSessionLocal() as db:
+            _, _, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
+        self.assertEqual(items, [])

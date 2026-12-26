@@ -7,6 +7,7 @@ from sqlalchemy import String, BigInteger, Boolean, Float, Integer, Time, JSON, 
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .database import Base
+from ..utils.day_cut import DEFAULT_DAY_CUT_TIME
 
 
 class Group(Base):
@@ -37,7 +38,9 @@ class Group(Base):
     real_time_rate: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否使用实时汇率")
 
     # 日切配置
-    day_cut_time: Mapped[Optional[time]] = mapped_column(Time, nullable=True, comment="日切时间")
+    # 新群默认 19:00 日切；「关闭日切」显式置 NULL 表示仅手动保存账期。
+    day_cut_time: Mapped[Optional[time]] = mapped_column(
+        Time, nullable=True, default=DEFAULT_DAY_CUT_TIME, comment="日切时间")
     last_day_cut: Mapped[Optional[datetime]] = mapped_column(nullable=True, comment="上次日切时间")
 
     # 操作人配置

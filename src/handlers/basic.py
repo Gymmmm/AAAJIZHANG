@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from ..models import Group, get_db
 from .operator import require_manager
+from ..utils.day_cut import DEFAULT_DAY_CUT_TIME
 
 
 async def start_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -33,6 +34,7 @@ async def start_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 group_name=chat_title,
                 group_type=update.effective_chat.type,
                 is_active=True,
+                day_cut_time=DEFAULT_DAY_CUT_TIME,
             )
             from config import config
             group.exchange_rate = config.DEFAULT_EXCHANGE_RATE
@@ -42,6 +44,11 @@ async def start_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
             group.is_active = True
 
         await db.commit()
+
+        # 新群默认 19:00 自动日切：立即登记定时任务（已有群保持原设置，含「关闭日切」）。
+        service = context.application.bot_data.get("schedule_service") if getattr(context, "application", None) else None
+        if service and group.day_cut_time:
+            await service.add_day_cut_task(group)
 
         await update.message.reply_text("✅ 记账已开启。入款默认人民币，下发默认 USDT。发送「账单」查看汇总。群组同步独立运行。")
 

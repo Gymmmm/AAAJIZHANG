@@ -294,6 +294,8 @@ async def calendar_report(update, context):
     today = datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
     key = update.message.text
     start, end = today, today + timedelta(days=1)
+    daily = key in ('今日账单', '昨日账单', '日报')
+    cut = None
     if key == '昨日账单':
         start, end = today - timedelta(days=1), today
     elif key in ('月报', '本月账单', '上月账单'):
@@ -310,6 +312,17 @@ async def calendar_report(update, context):
         group = (await db.execute(select(Group).where(Group.group_id == gid))).scalar_one_or_none()
         if not group:
             return await update.message.reply_text('请管理员先发送「开始」。')
+        cut = group.day_cut_time if daily else None
+        if cut is not None:
+            # 今日/昨日 follow the group's day-cut business day (e.g. 19:00 -> 19:00).
+            # day_cut_time NULL (关闭日切) keeps the calendar 00:00-00:00 day.
+            now_local = datetime.now(zone)
+            start = now_local.replace(hour=cut.hour, minute=cut.minute, second=0, microsecond=0)
+            if start > now_local:
+                start -= timedelta(days=1)
+            end = start + timedelta(days=1)
+            if key == '昨日账单':
+                start, end = start - timedelta(days=1), start
         rows = await BillingService.get_transactions(db, gid, start_date=utc(start), end_date=utc(end))
         group.deposit_style = await load_style(db, context.bot.id, gid)
         totals = Calculator.calculate_summary(rows)
@@ -317,7 +330,8 @@ async def calendar_report(update, context):
                                             display_limit=0 if end-start == timedelta(days=1) else -1,
                                             period_label="昨日" if key == "昨日账单" else "今日")
         body += f"\n手续费净额：{totals['total_fee']:.2f} 元"
-        await reply_chunks(update.message, f'{key} · {start:%Y-%m-%d} 至 {end-timedelta(days=1):%Y-%m-%d}\n{body}')
+        await reply_chunks(update.message, (f'{key} · {start:%Y-%m-%d %H:%M} 至 {end:%Y-%m-%d %H:%M}' if cut is not None
+                        else f'{key} · {start:%Y-%m-%d} 至 {end-timedelta(days=1):%Y-%m-%d}') + f'\n{body}')
 
 
 async def toggle_carry(update, context):

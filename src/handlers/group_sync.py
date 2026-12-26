@@ -1678,7 +1678,9 @@ ARRANGED_EDIT_BLOCKED_HTML = (
 
 
 async def _has_active_arranged_card(db, bid, gid, item) -> bool:
-    """True if this profile (by 姓名+银行 or 卡号) currently has an arranged card not yet confirmed withdrawn."""
+    """True if this profile (by 姓名+银行 or 卡号) has an unclosed arranged card in the current 19:00 window."""
+    start, end = _business_window()
+    lo, hi = start.timestamp(), end.timestamp()
     target_ident = _identity_id(item)
     target_digits = _digits((item or {}).get('卡号'))
     if not target_ident and not target_digits:
@@ -1713,6 +1715,17 @@ async def _has_active_arranged_card(db, bid, gid, item) -> bool:
         except ValueError:
             continue
         if _is_withdrawn(card) or _is_completed(card) or original_id in confirmed:
+            continue
+        if card.get('voided'):
+            continue
+        # 全部切: an unclosed card arranged before the latest 19:00 cutoff is no longer
+        # online, so the profile can be re-arranged (会重排) in the new business day.
+        ts = card.get('arranged_at')
+        if not ts:
+            link = await db.scalar(select(SystemConfig).where(
+                SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+            ts = _db_utc_epoch(link.created_at) if link is not None else None
+        if not ts or not (lo <= ts < hi):
             continue
         cdata = card.get('data') or {}
         same_ident = bool(target_ident and _identity_id(cdata) == target_ident)
@@ -3054,7 +3067,9 @@ async def _mark_card_withdrawn(db, bot, bid, request, pair):
 
 # ---------- 当日排卡 (business day cut at 19:00 in the bot timezone) ----------
 
-CARD_DAY_CUT_HOUR = 19
+from ..utils.day_cut import DEFAULT_DAY_CUT_HOUR
+
+CARD_DAY_CUT_HOUR = DEFAULT_DAY_CUT_HOUR
 
 
 def _card_tz():
@@ -3098,8 +3113,11 @@ def _db_utc_epoch(stamp):
 
 
 async def _arranged_today(db, bid, gid, now=None):
-    """Arranged cards of this A group: online cards carry over across 19:00 cutoff;
-    finished (🟣 已完结 / 🔴 已撤卡) cards belong to the current 19:00 business-day window."""
+    """Arranged cards of this A group in the current 19:00 business-day window.
+
+    全部切: at 19:00 every card arranged before the cutoff (online or finished) leaves
+    当日排卡. Records stay in SQLite; only cards arranged inside [latest 19:00, next 19:00)
+    are listed, so yesterday's unclosed card no longer marks a 卡资料 profile as online."""
     start, end = _business_window(now)
     lo, hi = start.timestamp(), end.timestamp()
     prefix = _key(bid, 'card', gid) + ':'
@@ -3167,14 +3185,13 @@ async def _arranged_today(db, bid, gid, now=None):
             'pending_withdraw': pending_w,
             'status': status,
         }
+        in_window = lo <= ts < hi
         if withdrawn or completed:
             finished_all.append(item)
-            if lo <= closed_at < hi:
+            if in_window:
                 finished.append(item)
-        else:
-            # Online cards carry over across 19:00 cutoff (keeping priority, status, tags).
-            if ts < hi:
-                active.append(item)
+        elif in_window:
+            active.append(item)
     # A newer record of the same card (姓名+银行) supersedes older ones. Once the latest
     # record is 🟣 已完结 / 🔴 已撤卡, older records that were never closed must NOT
     # resurface as 🟢 已排卡 in the online list.
