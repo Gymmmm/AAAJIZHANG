@@ -2600,18 +2600,7 @@ async def confirm_resend_card(update, context):
         if note is None or getattr(note, 'message_id', None) is None:
             await _set_query_markup(query, restore)
             return await query.answer('重发到 B 群失败。', show_alert=True)
-        notes = _b_note_ids(card)
-        if note.message_id not in notes:
-            notes.append(note.message_id)
-        card['notes'] = notes
-        card['note'] = note.message_id
-        card['note_media'] = note_media
-        await _write(db, _key(bid, 'msg', gid, original_id),
-                     {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
-        await _write(db, _key(bid, 'msg', pair['peer'], note.message_id),
-                     {'id': pair['id'], 'peer': gid, 'message': original_id})
-        await _write(db, _key(bid, 'card', gid, original_id), card)
-        await db.commit()
+        await _record_b_resend(db, bid, gid, pair, original_id, card, note, note_media)
         await _set_query_markup(query, restore)
     await query.answer('已重发到 B 群。')
 
@@ -2814,11 +2803,14 @@ def _day_list_keyboard(pair_id, items, page=0):
         if item['withdrawn']:
             rows.append([InlineKeyboardButton(f'{i}. 🚫 已下卡', callback_data=f'yamdaydown:{pair_id}:{oid}')])
             continue
-        rows.append([
+        row = [
             InlineKeyboardButton(f'{i}.🌟优先', callback_data=f'yamdayprio:{pair_id}:{oid}'),
             InlineKeyboardButton(f'{i}.✏️改额', callback_data=f'yamdaynote:{pair_id}:{oid}'),
-            InlineKeyboardButton(f'{i}.⛔️撤卡', callback_data=f'yamdaywd:{pair_id}:{oid}'),
-        ])
+        ]
+        if not item.get('pending_withdraw'):
+            row.append(InlineKeyboardButton(f'{i}.🔁重发', callback_data=f'yamdayresend:{pair_id}:{oid}'))
+        row.append(InlineKeyboardButton(f'{i}.⛔️撤卡', callback_data=f'yamdaywd:{pair_id}:{oid}'))
+        rows.append(row)
     pages = _day_pages(items)
     if pages > 1:
         nav = []
@@ -3102,6 +3094,99 @@ async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
     await _set_card_remark(db, context, bid, gid, edit['original'], card, value)
     await msg.reply_text(f'<b>已更新备注</b>\n{_h(value)}', parse_mode=HTML)
     return True
+
+
+
+async def _record_b_resend(db, bid, gid, pair, original_id, card, note, note_media):
+    """Point the card at the new B copy while keeping every earlier B id and reverse mapping."""
+    notes = _b_note_ids(card)
+    if note.message_id not in notes:
+        notes.append(note.message_id)
+    card['notes'] = notes
+    card['note'] = note.message_id
+    card['note_media'] = note_media
+    await _write(db, _key(bid, 'msg', gid, original_id),
+                 {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
+    await _write(db, _key(bid, 'msg', pair['peer'], note.message_id),
+                 {'id': pair['id'], 'peer': gid, 'message': original_id})
+    await _write(db, _key(bid, 'card', gid, original_id), card)
+    await db.commit()
+
+
+async def day_resend_prompt(update, context):
+    """🔁重发 on 当日排卡: ask for confirmation on the list message itself."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_callback_card(update, context, db)
+        if not got:
+            return
+        gid, bid, uid, pair, original_id, card = got
+        if _is_withdrawn(card):
+            return await query.answer('该卡已下卡', show_alert=True)
+        _, _, items = await _arranged_today(db, bid, gid)
+        if any(i['original'] == original_id and i.get('pending_withdraw') for i in items):
+            return await query.answer('该卡撤卡待确认，暂不能重发。', show_alert=True)
+        page = await _day_page_of(db, bid, gid, query.message.message_id, items)
+        name = (card.get('data') or {}).get('姓名') or '未命名'
+        markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton('✅ 确认', callback_data=f'yamdayresendok:{pair["id"]}:{original_id}'),
+            InlineKeyboardButton('❌ 取消', callback_data=f'yamdayresendno:{pair["id"]}:{original_id}'),
+        ]])
+        try:
+            await query.edit_message_text(
+                _arranged_today_text(None, None, items, page) + f'\n\n<b>确认重发 {_h(name)} 到 B 群？</b>',
+                reply_markup=markup, parse_mode=HTML)
+        except TelegramError:
+            pass
+    await query.answer('确认重发到 B 群？')
+
+
+async def _day_resend_decide(update, context, confirm):
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_callback_card(update, context, db)
+        if not got:
+            return
+        gid, bid, uid, pair, original_id, card = got
+        failed = False
+        blocked = None
+        if confirm:
+            if _is_withdrawn(card):
+                blocked = '该卡已下卡'
+            else:
+                note, note_media = await _send_b_card_copy(context.bot, pair, card, pair['id'], original_id)
+                if note is None or getattr(note, 'message_id', None) is None:
+                    failed = True
+                else:
+                    await _record_b_resend(db, bid, gid, pair, original_id, card, note, note_media)
+        _, _, items = await _arranged_today(db, bid, gid)
+        page = await _day_page_of(db, bid, gid, query.message.message_id, items)
+        try:
+            await query.edit_message_text(
+                _arranged_today_text(None, None, items, page),
+                reply_markup=_day_list_keyboard(pair['id'], items, page),
+                parse_mode=HTML)
+        except TelegramError:
+            pass
+    if blocked:
+        return await query.answer(blocked, show_alert=True)
+    if not confirm:
+        return await query.answer('已取消。')
+    if failed:
+        return await query.answer('重发到 B 群失败。', show_alert=True)
+    await query.answer('已重发到 B 群。')
+
+
+async def confirm_day_resend(update, context):
+    await _day_resend_decide(update, context, True)
+
+
+async def cancel_day_resend(update, context):
+    await _day_resend_decide(update, context, False)
 
 
 async def day_withdraw_prompt(update, context):

@@ -256,6 +256,9 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.resend_card_prompt, pattern=r'^yamcardresend:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_resend_card, pattern=r'^yamcardresendok:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_resend_card, pattern=r'^yamcardresendno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_resend_prompt, pattern=r'^yamdayresend:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.confirm_day_resend, pattern=r'^yamdayresendok:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.cancel_day_resend, pattern=r'^yamdayresendno:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_withdrawn_noop, pattern=r'^yamcarddown$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_voided_noop, pattern=r'^yamcardvoid$'))
         # Card info collection after 排卡
