@@ -856,6 +856,7 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=Non
         [
             InlineKeyboardButton('🌟优先', callback_data=f'yamcardprio:{pair_id}:{msg_id}'),
             InlineKeyboardButton('✏️改额', callback_data=f'yamcardrmk:{pair_id}:{msg_id}'),
+            InlineKeyboardButton('🔁重发', callback_data=f'yamcardresend:{pair_id}:{msg_id}'),
             InlineKeyboardButton('⛔️撤卡', callback_data=f'yampausereq:{pair_id}:{msg_id}'),
         ],
     ])
@@ -2061,6 +2062,10 @@ async def arrange_card(update, context):
                      {'id': pair['id'], 'peer': gid, 'message': original_id})
         card['arranged'] = True
         card['note'] = note.message_id
+        notes = [n for n in (card.get('notes') or []) if n]
+        if note.message_id not in notes:
+            notes.append(note.message_id)
+        card['notes'] = notes
         card['arranged_at'] = time.time()
         await _clear_amount_edits(db, bid, gid, original_id)
         card['note_media'] = note_media
@@ -2442,8 +2447,11 @@ async def relay_b_card_reply(update, context):
             return
         a_gid, original_id = pair['peer'], mapped.get('message')
         card = await _read(db, _key(bid, 'card', a_gid, original_id))
-        if not isinstance(card, dict) or not card.get('arranged') or card.get('note') != replied.message_id:
+        if not isinstance(card, dict) or not card.get('arranged'):
             return  # replied message is not a synced card in B
+        # Any B copy counts: the current binding, an earlier resend, or a reverse mapping kept from before.
+        if replied.message_id not in _b_note_ids(card) and mapped.get('message') != original_id:
+            return
         relay = _relay_text(text)
         if not relay:
             return
@@ -2460,6 +2468,152 @@ async def relay_b_card_reply(update, context):
         await _write(db, receipt, {'id': pair['id']})
         await db.commit()
 
+
+
+def _b_note_ids(card) -> list:
+    """All B-group copies of a card, oldest first, including the current main binding."""
+    ids = []
+    for mid in list((card or {}).get('notes') or []) + [(card or {}).get('note')]:
+        if mid and mid not in ids:
+            ids.append(mid)
+    return ids
+
+
+async def _refresh_b_note_markups(bot, b_gid, pair_id, original_id, card, withdrawn=False):
+    """Refresh reply_markup on every B-group copy; one failure does not stop the rest."""
+    if not b_gid:
+        return
+    markup = _b_note_keyboard(pair_id, original_id, (card or {}).get('data') or {}, withdrawn=withdrawn)
+    for mid in _b_note_ids(card):
+        await _set_markup_by_id(bot, b_gid, mid, markup)
+
+
+def _resend_confirm_keyboard(pair_id, msg_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton('确认重发到 B 群？', callback_data='yamcardnoop')],
+        [
+            InlineKeyboardButton('✅ 确认', callback_data=f'yamcardresendok:{pair_id}:{msg_id}'),
+            InlineKeyboardButton('❌ 取消', callback_data=f'yamcardresendno:{pair_id}:{msg_id}'),
+        ],
+    ])
+
+
+async def _send_b_card_copy(bot, pair, card, pair_id, original_id):
+    """Send the immutable 4-line card (with its ID photo) to B, using the latest remark buttons."""
+    note_text = _card_text(card.get('data') or {}, arranged=True, b_group=True)
+    withdrawn = bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'))
+    note_markup = _b_note_keyboard(pair_id, original_id, card.get('data') or {}, withdrawn=withdrawn)
+    file_id = card.get('photo_file_id')
+    note = None
+    note_media = None
+    if file_id:
+        try:
+            if card.get('photo_type') == 'document':
+                note = await bot.send_document(
+                    chat_id=pair['peer'], document=file_id, caption=note_text, reply_markup=note_markup)
+                note_media = 'document'
+            else:
+                note = await bot.send_photo(
+                    chat_id=pair['peer'], photo=file_id, caption=note_text, reply_markup=note_markup)
+                note_media = 'photo'
+        except Exception:
+            note = None
+    if note is None:
+        try:
+            note = await bot.send_message(
+                chat_id=pair['peer'], text=note_text, reply_markup=note_markup)
+            note_media = None
+        except TelegramError:
+            return None, None
+    return note, note_media
+
+
+async def _resend_card_context(update, context, db):
+    query = update.callback_query
+    ids = await _callback_guard(update, context, db)
+    if not ids:
+        return None
+    gid, bid, uid = ids
+    try:
+        _, pair_id, original_id = query.data.split(':')
+        original_id = int(original_id)
+    except (ValueError, AttributeError):
+        await query.answer('卡片无效。', show_alert=True)
+        return None
+    pair = await _active_pair(db, bid, gid)
+    if not pair or pair['id'] != pair_id:
+        await query.answer('双群同步未开启。', show_alert=True)
+        return None
+    card = await _read(db, _key(bid, 'card', gid, original_id))
+    if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
+        await query.answer('卡片关联失效。', show_alert=True)
+        return None
+    if _is_withdrawn(card):
+        await query.answer('该卡已下卡', show_alert=True)
+        return None
+    if not card.get('arranged'):
+        await query.answer('该卡片未排', show_alert=True)
+        return None
+    return gid, bid, uid, pair, original_id, card
+
+
+async def resend_card_prompt(update, context):
+    """🔁重发 on an arranged A-group master card: switch buttons to a light confirmation."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _resend_card_context(update, context, db)
+        if not got:
+            return
+        _, _, _, pair, original_id, _ = got
+        await _set_query_markup(query, _resend_confirm_keyboard(pair['id'], original_id))
+    await query.answer('确认重发到 B 群？')
+
+
+async def cancel_resend_card(update, context):
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _resend_card_context(update, context, db)
+        if not got:
+            return
+        _, _, _, pair, original_id, card = got
+        await _set_query_markup(query, _card_keyboard(
+            pair['id'], original_id, arranged=True, data=card.get('data') or {}))
+    await query.answer('已取消。')
+
+
+async def confirm_resend_card(update, context):
+    """Resend the arranged card to B, keeping every earlier B copy and its reverse mapping."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        got = await _resend_card_context(update, context, db)
+        if not got:
+            return
+        gid, bid, _, pair, original_id, card = got
+        note, note_media = await _send_b_card_copy(context.bot, pair, card, pair['id'], original_id)
+        restore = _card_keyboard(pair['id'], original_id, arranged=True, data=card.get('data') or {})
+        if note is None or getattr(note, 'message_id', None) is None:
+            await _set_query_markup(query, restore)
+            return await query.answer('重发到 B 群失败。', show_alert=True)
+        notes = _b_note_ids(card)
+        if note.message_id not in notes:
+            notes.append(note.message_id)
+        card['notes'] = notes
+        card['note'] = note.message_id
+        card['note_media'] = note_media
+        await _write(db, _key(bid, 'msg', gid, original_id),
+                     {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
+        await _write(db, _key(bid, 'msg', pair['peer'], note.message_id),
+                     {'id': pair['id'], 'peer': gid, 'message': original_id})
+        await _write(db, _key(bid, 'card', gid, original_id), card)
+        await db.commit()
+        await _set_query_markup(query, restore)
+    await query.answer('已重发到 B 群。')
 
 async def _mark_card_withdrawn(db, bot, bid, request, pair):
     """After 下卡 confirmation, set the card remark to 下卡🚫 on both the A card and the B synced card."""
@@ -2489,9 +2643,7 @@ async def _mark_card_withdrawn(db, bot, bid, request, pair):
     if card.get('notice'):
         await _set_markup_by_id(bot, a_gid, card['notice'],
                                 _card_keyboard(pair_id, original_id, arranged=True, data=data, withdrawn=True))
-    if card.get('note'):
-        await _set_markup_by_id(bot, b_gid, card['note'],
-                                _b_note_keyboard(pair_id, original_id, data, withdrawn=True))
+    await _refresh_b_note_markups(bot, b_gid, pair_id, original_id, card, withdrawn=True)
     await _refresh_day_lists(bot, db, bid, a_gid)
     return True
 
@@ -3031,10 +3183,9 @@ async def _set_card_remark(db, context, bid, gid, original_id, card, value):
             context.bot, gid, card['notice'],
             _card_keyboard(pair_id, original_id, arranged=bool(card.get('arranged')), data=data,
                            withdrawn=withdrawn))
-    if card.get('note') and card.get('peer'):
-        await _set_markup_by_id(
-            context.bot, card['peer'], card['note'],
-            _b_note_keyboard(pair_id, original_id, data, withdrawn=withdrawn))
+    if card.get('peer'):
+        await _refresh_b_note_markups(
+            context.bot, card['peer'], pair_id, original_id, card, withdrawn=withdrawn)
     await _refresh_day_lists(context.bot, db, bid, gid)
 
 
