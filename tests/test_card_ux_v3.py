@@ -486,6 +486,32 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         active, _ = group_sync._split_day_items(items)
         self.assertEqual([(x['original'], x['status']) for x in active], [(770, 'dispatched')])
 
+    async def test_finished_folder_hides_superseded_rounds_of_same_two_cards(self):
+        """Live data: 已结束 listed 770 ✅ plus older rounds 760/717 张自尧 and 742 杨麒麟.
+        Only two real cards exist today, so 已结束 must keep only 张自尧 770 ✅."""
+        now = time.time()
+        await self._seed_card(oid=717, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=719,
+                              arranged=True, withdrawn=True, arranged_at=now - 12000, closed_at=now - 11900)
+        await self._seed_card(oid=746, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=748,
+                              arranged=True, arranged_at=now - 9000)
+        await self._seed_card(oid=742, name='杨麒麟', bank='工商银行', amount='10万内', b_mid=744,
+                              arranged=True, withdrawn=True, arranged_at=now - 8800, closed_at=now - 8000)
+        await self._seed_card(oid=760, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=762,
+                              arranged=True, withdrawn=True, arranged_at=now - 7000, closed_at=now - 6900)
+        await self._seed_card(oid=770, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=826,
+                              arranged=True, dispatched=True, completed=True,
+                              arranged_at=now - 600, closed_at=now - 60)
+        await self._seed_card(oid=774, name='杨麒麟', bank='工商银行', amount='10万内', b_mid=827,
+                              arranged=True, arranged_at=now - 500)
+        async with db_mod.AsyncSessionLocal() as db:
+            start, end, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
+        active, finished = group_sync._split_day_items(items)
+        self.assertEqual([(x['original'], x['status']) for x in active], [(774, 'arranged')])
+        self.assertEqual([(x['original'], x['status']) for x in finished], [(770, 'completed')])
+        labels = [b.text for row in group_sync._day_list_keyboard(self.pair_id, items, 0).inline_keyboard for b in row]
+        self.assertTrue(any(t.startswith('📁 已结束 1') for t in labels), labels)
+        self.assertFalse(any('⛔️' in t and t.startswith('📁') for t in labels), labels)
+
     def test_correct_command_removed_from_bot(self):
         self.assertFalse(any(p.search('纠错') for p in _B_ALLOWED_TEXT))
 

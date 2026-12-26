@@ -3162,6 +3162,11 @@ async def _arranged_today(db, bid, gid, now=None):
         latest_original[key] = item['original']
     active = [x for x in active
               if latest_original.get(_name_bank_key(x.get('data')) or f"#{x['original']}") == x['original']]
+    # 📁 已结束 likewise keeps only the latest record of each card (姓名+银行).
+    # Earlier rounds that were later re-arranged are history of the same card, not extra cards.
+    # If that latest record is still online, its older ✅/⛔️ rounds stay out of 已结束.
+    finished = [x for x in finished
+                if latest_original.get(_name_bank_key(x.get('data')) or f"#{x['original']}") == x['original']]
     active = _sort_active_items(_dedupe_by_name(active))
     finished.sort(key=lambda x: x.get('closed_at') or x['ts'], reverse=True)
     return start, end, active + finished
