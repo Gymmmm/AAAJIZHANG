@@ -8,13 +8,13 @@ HTML = 'HTML'
 STATUS_ARRANGED = 'arranged'                  # 🟢 已排卡
 STATUS_DISPATCHED = 'dispatched'              # 🔵 已派单
 STATUS_WITHDRAW_PENDING = 'withdraw_pending'  # 🛑 撤卡待确认
-STATUS_WITHDRAWN = 'withdrawn'                # ⛔️ 已撤卡
-STATUS_COMPLETED = 'completed'                # ✅ 已完结
+STATUS_WITHDRAWN = 'withdrawn'                # 🔴 已撤卡
+STATUS_COMPLETED = 'completed'                # 🟣 已完结
 STATUS_VOIDED = 'voided'                      # 🚫 已作废
 
 # ---------- Unified copy & emojis ----------
-WITHDRAWN_REMARK = '⛔️ 已撤卡'
-COMPLETED_REMARK = '✅ 已完结'
+WITHDRAWN_REMARK = '🔴 已撤卡'
+COMPLETED_REMARK = '🟣 已完结'
 VOIDED_REMARK = '🚫 已作废'
 ARRANGING_LABEL = '⌛ 排卡中'
 PRIORITY_SUFFIX = ' 麻烦优先安排'
@@ -144,13 +144,13 @@ def card_status(card, *, pending_withdraw: bool = False) -> str:
 def status_badge(status: str) -> str:
     """Short status badge for 当日排卡 list rows and counts."""
     return {
-        STATUS_ARRANGED: '🟢已排',
-        STATUS_DISPATCHED: '🔵已派',
+        STATUS_ARRANGED: '🟢已排卡',
+        STATUS_DISPATCHED: '🔵已派单',
         STATUS_WITHDRAW_PENDING: '🛑撤卡待确认',
-        STATUS_WITHDRAWN: '⛔️已撤卡',
-        STATUS_COMPLETED: '✅已完结',
+        STATUS_WITHDRAWN: '🔴已撤卡',
+        STATUS_COMPLETED: '🟣已完结',
         STATUS_VOIDED: '🚫已作废',
-    }.get(status, '🟢已排')
+    }.get(status, '🟢已排卡')
 
 
 def status_title(status: str) -> str:
@@ -159,8 +159,8 @@ def status_title(status: str) -> str:
         STATUS_ARRANGED: '🟢 已排卡',
         STATUS_DISPATCHED: '🔵 已派单',
         STATUS_WITHDRAW_PENDING: '🛑 撤卡待确认',
-        STATUS_WITHDRAWN: '⛔️ 已撤卡',
-        STATUS_COMPLETED: '✅ 已完结',
+        STATUS_WITHDRAWN: '🔴 已撤卡',
+        STATUS_COMPLETED: '🟣 已完结',
         STATUS_VOIDED: '🚫 已作废',
     }.get(status, '🟢 已排卡')
 

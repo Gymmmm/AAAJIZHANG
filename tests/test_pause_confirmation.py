@@ -97,7 +97,7 @@ class PauseTests(unittest.IsolatedAsyncioTestCase):
         ident = self.data[sync._key(9, 'pause_source', 'pair', -1, 15)]
         await sync.confirm_pause(self.confirmation(ident), self.ctx)
         self.bot.edit_message_text.assert_awaited_once_with(
-            chat_id=-1, message_id=90, text='⛔️ 已撤卡')
+            chat_id=-1, message_id=90, text='🔴 已撤卡')
         self.bot.copy_message.assert_not_awaited()
 
     async def test_stale_or_forged_source_stop_button(self):

@@ -563,11 +563,11 @@ async def confirm_pause(update, context):
         cname = str(cdata.get('姓名') or '').strip()
         cbank = _card_bank(cdata)
         if cname and cbank:
-            feedback = f'⛔️ {cname} · {cbank} 已撤卡'
+            feedback = f'🔴 {cname} · {cbank} 已撤卡'
         elif cname:
-            feedback = f'⛔️ {cname} 已撤卡'
+            feedback = f'🔴 {cname} 已撤卡'
         else:
-            feedback = '⛔️ 已撤卡'
+            feedback = '🔴 已撤卡'
         reply_to = (src_card.get('notice') if isinstance(src_card, dict) and src_card.get('notice')
                     else request['original'])
         try:
@@ -589,7 +589,7 @@ async def confirm_pause(update, context):
                 await _edit_card_by_id(context.bot, request['source'], request['source_notice'], feedback)
             except TelegramError:
                 pass
-        # Idempotently update ALL stored B-group reminder messages' buttons to ⛔️ 已撤卡 (keep text intact).
+        # Idempotently update ALL stored B-group reminder messages' buttons to 🔴 已撤卡 (keep text intact).
         for mid in valid_msgs:
             if mid:
                 await _set_markup_by_id(context.bot, gid, mid, done_markup)
@@ -3077,7 +3077,7 @@ def _db_utc_epoch(stamp):
 
 async def _arranged_today(db, bid, gid, now=None):
     """Arranged cards of this A group: online cards carry over across 19:00 cutoff;
-    finished (✅ 已完结 / ⛔️ 已撤卡) cards belong to the current 19:00 business-day window."""
+    finished (🟣 已完结 / 🔴 已撤卡) cards belong to the current 19:00 business-day window."""
     start, end = _business_window(now)
     lo, hi = start.timestamp(), end.timestamp()
     prefix = _key(bid, 'card', gid) + ':'
@@ -3154,7 +3154,7 @@ async def _arranged_today(db, bid, gid, now=None):
             if ts < hi:
                 active.append(item)
     # A newer record of the same card (姓名+银行) supersedes older ones. Once the latest
-    # record is ✅ 已完结 / ⛔️ 已撤卡, older records that were never closed must NOT
+    # record is 🟣 已完结 / 🔴 已撤卡, older records that were never closed must NOT
     # resurface as 🟢 已排卡 in the online list.
     latest_original = {}
     for item in sorted(active + finished_all, key=lambda x: (x.get('ts') or 0, x['original'])):
@@ -3164,7 +3164,7 @@ async def _arranged_today(db, bid, gid, now=None):
               if latest_original.get(_name_bank_key(x.get('data')) or f"#{x['original']}") == x['original']]
     # 📁 已结束 likewise keeps only the latest record of each card (姓名+银行).
     # Earlier rounds that were later re-arranged are history of the same card, not extra cards.
-    # If that latest record is still online, its older ✅/⛔️ rounds stay out of 已结束.
+    # If that latest record is still online, its older 🟣/🔴 rounds stay out of 已结束.
     finished = [x for x in finished
                 if latest_original.get(_name_bank_key(x.get('data')) or f"#{x['original']}") == x['original']]
     active = _sort_active_items(_dedupe_by_name(active))
@@ -3240,9 +3240,9 @@ def _arranged_today_text(start, end, items, page=0) -> str:
     cnt_wd = sum(1 for x in active if x.get('status') == STATUS_WITHDRAW_PENDING)
     parts = []
     if cnt_arr:
-        parts.append(f'🟢已排 {cnt_arr}')
+        parts.append(f'🟢已排卡 {cnt_arr}')
     if cnt_disp:
-        parts.append(f'🔵已派 {cnt_disp}')
+        parts.append(f'🔵已派单 {cnt_disp}')
     if cnt_wd:
         parts.append(f'🛑撤卡待确认 {cnt_wd}')
     summary = '｜'.join(parts)
@@ -3281,9 +3281,9 @@ def _day_list_keyboard(pair_id, items, page=0):
         wd_cnt = sum(1 for x in finished if x.get('withdrawn'))
         fin_parts = []
         if done_cnt:
-            fin_parts.append(f'✅{done_cnt}')
+            fin_parts.append(f'🟣{done_cnt}')
         if wd_cnt:
-            fin_parts.append(f'⛔️{wd_cnt}')
+            fin_parts.append(f'🔴{wd_cnt}')
         detail = f'（{" ".join(fin_parts)}）' if fin_parts else ''
         rows.append([InlineKeyboardButton(
             f'📁 已结束 {len(finished)}{detail}',
@@ -3383,7 +3383,7 @@ def _day_panel_keyboard(pair_id, original_id, item, *, from_finished=False, fin_
         rows.append([first, InlineKeyboardButton('✏️ 改额', callback_data=f'yamdayamt:{pair_id}:{original_id}')])
         rows.append([
             InlineKeyboardButton('🔁 重发', callback_data=f'yamdayresend:{pair_id}:{original_id}'),
-            InlineKeyboardButton('✅ 完结', callback_data=f'yamdaydone:{pair_id}:{original_id}'),
+            InlineKeyboardButton('🟣 完结', callback_data=f'yamdaydone:{pair_id}:{original_id}'),
         ])
         rows.append([InlineKeyboardButton('⛔️ 紧急撤卡', callback_data=f'yamdaywd:{pair_id}:{original_id}')])
         rows.append(_day_back_row(pair_id))
@@ -3391,7 +3391,7 @@ def _day_panel_keyboard(pair_id, original_id, item, *, from_finished=False, fin_
         rows.append([InlineKeyboardButton('🔔 再催一次', callback_data=f'yamdayremind:{pair_id}:{original_id}')])
         rows.append(_day_back_row(pair_id))
     else:
-        # Closed card (✅ 已完结 or ⛔️ 已撤卡)
+        # Closed card (🟣 已完结 or 🔴 已撤卡)
         rows.append([InlineKeyboardButton('📤 重新排卡', callback_data=f'yamdayrearr:{pair_id}:{original_id}')])
         rows.append(_day_back_row(pair_id, to_finished=from_finished or True, page=fin_page))
     return InlineKeyboardMarkup(rows)
@@ -4531,7 +4531,7 @@ async def day_amount_preset(update, context):
 
 
 async def day_complete_prompt(update, context):
-    """[✅ 完结] on an online card panel: show confirmation. Strictly blocked when 🛑 撤卡待确认."""
+    """[🟣 完结] on an online card panel: show confirmation. Strictly blocked when 🛑 撤卡待确认."""
     query = update.callback_query
     if not query or not query.data or not query.message:
         return
@@ -4638,7 +4638,7 @@ async def day_remind_withdraw(update, context):
 
 
 async def day_finished_list(update, context):
-    """[📁 已结束] button / pagination: show today's finished (✅ 已完结 / ⛔️ 已撤卡) list in-place."""
+    """[📁 已结束] button / pagination: show today's finished (🟣 已完结 / 🔴 已撤卡) list in-place."""
     query = update.callback_query
     if not query or not query.data or not query.message:
         return
