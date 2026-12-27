@@ -21,9 +21,9 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
             await db.run_sync(Base.metadata.create_all)
         self.enterContext(patch("src.models.database.AsyncSessionLocal", async_sessionmaker(engine,expire_on_commit=False)))
         self.enterContext(patch.object(config,'SUPER_ADMIN_ID',18))
-        self.msg = Obj(reply_text=AsyncMock(return_value=Obj(message_id=52)),reply_document=AsyncMock(),
+        self.msg = Obj(reply_text=AsyncMock(return_value=Obj(message_id=52)),reply_document=AsyncMock(),photo=None,document=None,
                        message_id=0,reply_to_message=None)
-        self.u = Obj(message=self.msg,effective_user=Obj(id=18,first_name='A',username='a'),
+        self.u = Obj(message=self.msg,effective_message=self.msg,effective_user=Obj(id=18,first_name='A',username='a',is_bot=False),
                      effective_chat=Obj(id=-19,title='Ledger',type='group'))
         self.ctx = Obj(bot=Obj(id=10,username='example_bot'))
         await basic.start_billing(self.u,self.ctx)
@@ -56,7 +56,8 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
     async def test_live_rate_failure_never_writes_at_fixed_rate(self):
         with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=None)):
             self.assertIn('未修改', await self.send(settings.set_real_time_rate, '设置实时汇率'))
-        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
+        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)), \
+             patch.object(ExchangeService, 'get_okex_c2c_top10', new=AsyncMock(return_value=None)):
             self.assertIn('已开启', await self.send(settings.set_real_time_rate, '设置实时汇率'))
             self.assertIn('今日入款', await self.send(billing.handle_deposit, '+100'))
         with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=None)):
@@ -69,7 +70,8 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
 
     async def test_huobi_fallback_is_clearly_labeled(self):
         with patch.object(ExchangeService, 'get_huobi_usdt_price', new=AsyncMock(return_value=None)), \
-             patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
+             patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)), \
+             patch.object(ExchangeService, 'get_okex_c2c_top10', new=AsyncMock(return_value=None)):
             self.assertIn('非火币报价', await self.send(query.query_huobi_price, 'h0'))
             self.assertIn('6.6760', await self.send(query.query_okex_price, 'z0'))
 
@@ -98,7 +100,8 @@ class Ledger(unittest.IsolatedAsyncioTestCase):
 
     async def test_private_z0_bypasses_menu(self):
         self.u.effective_chat.type = 'private'
-        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)):
+        with patch.object(ExchangeService, 'get_okex_usdt_price', new=AsyncMock(return_value=6.676)), \
+             patch.object(ExchangeService, 'get_okex_c2c_top10', new=AsyncMock(return_value=None)):
             with self.assertRaises(ApplicationHandlerStop):
                 await self.send(basic.private_menu, ' Z0 ')
             self.assertIn('6.6760', self.msg.reply_text.call_args.args[0])

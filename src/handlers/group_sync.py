@@ -23,6 +23,8 @@ from .card_ux import (
     WITHDRAWN_REMARK,
     COMPLETED_REMARK,
     VOIDED_REMARK,
+    EXPIRED_CUT_TOAST as _EXPIRED_CUT_TOAST,
+    card_expired_button_label as _card_expired_button_label,
     ARRANGING_LABEL,
     PRIORITY_SUFFIX,
     ARRANGE_NOTICE_TEXT,
@@ -248,10 +250,11 @@ async def _set_card_pending_withdraw(db, bot, bid, gid, original_id, pending: bo
         await _set_markup_by_id(
             bot, gid, card['notice'],
             _card_keyboard(pair_id, original_id, arranged=bool(card.get('arranged')),
-                           data=data, withdrawn=w, completed=c, dispatched=d))
+                           data=data, withdrawn=w, completed=c, dispatched=d,
+                           expired=bool(card.get('expired_cut'))))
     if b_gid and pair_id:
         markup = _b_note_keyboard(pair_id, original_id, data, withdrawn=w, completed=c, dispatched=d,
-                                  pending_withdraw=pw)
+                                  pending_withdraw=pw, expired=bool(card.get('expired_cut')))
         for mid in _b_note_ids(card):
             await _set_markup_by_id(bot, b_gid, mid, markup)
 
@@ -1080,15 +1083,23 @@ def _status_remark_row(labels, left_callback, right_callback=None):
 
 
 def _b_note_keyboard(pair_id, original_id, data, withdrawn=False, completed=False, dispatched=False,
-                     pending_withdraw=False, voided=False):
+                     pending_withdraw=False, voided=False, expired=False):
     '''Shared B-group card buttons: one merged status · remark button. Identical to the A master card.'''
     data = data or {}
+    if expired:
+        return _expired_card_keyboard(pair_id, original_id, data)
     labels = _card_status_button_row(
         data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
         pending_withdraw=pending_withdraw, voided=voided or bool(data.get('voided')),
     )
     cb = f'yamcardnote:{pair_id}:{original_id}'
     return InlineKeyboardMarkup(_status_remark_row(labels, cb))
+
+
+def _expired_card_keyboard(pair_id, original_id, data):
+    """Card-face button after the 19:00 day cut (A master card and B copies alike)."""
+    label = _card_expired_button_label(data or {})
+    return InlineKeyboardMarkup(_status_remark_row([label], f'yamcardnote:{pair_id}:{original_id}'))
 
 
 def _b_remark(data: dict) -> str:
@@ -1129,9 +1140,11 @@ async def _edit_card_by_id(bot, chat_id, message_id, text, media=None):
 
 def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=None, data=None,
                    withdrawn: bool = False, completed: bool = False, dispatched: bool = False,
-                   record_only: bool = False):
+                   record_only: bool = False, expired: bool = False):
     """A-group master card buttons. Body is immutable; all state lives in reply_markup."""
     data = dict(data or {})
+    if expired and arranged:
+        return _expired_card_keyboard(pair_id, msg_id, data)
     if amount is not None and '金额' not in data:
         data['金额'] = amount
     if withdrawn or data.get('withdrawn'):
@@ -2808,7 +2821,7 @@ async def collect_card_info(update, context):
             # Strict saved-card amount edit: bound to owner_uid & card_identity, ignore media/profiles/casual chat.
             if pending.get('owner_uid') not in (None, uid) or _is_media_message(msg):
                 return
-            if _has_card_info(text):
+            if _has_card_info(_parse_card_fields(text)):
                 return  # never overwrite saved card fields with another person's profile
             new_amt = _parse_amount(text)
             replied = getattr(msg, 'reply_to_message', None)
@@ -3168,6 +3181,135 @@ async def cancel_card(update, context):
         await _safe_answer_query(query, '已取消排卡')
 
 
+async def _card_arranged_ts(db, bid, gid, original_id, card):
+    """arranged_at of a card, falling back to the link row timestamp (same as 当日排卡)."""
+    ts = (card or {}).get('arranged_at')
+    if ts:
+        try:
+            return float(ts)
+        except (TypeError, ValueError):
+            pass
+    link = await db.scalar(select(SystemConfig).where(
+        SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+    return _db_utc_epoch(link.created_at) if link is not None else None
+
+
+async def _card_past_day_cut(db, bid, a_gid, original_id, card, now=None) -> bool:
+    """True for an arranged card from before the current 19:00 business-day window."""
+    if not isinstance(card, dict) or not card.get('arranged'):
+        return False
+    if card.get('expired_cut'):
+        return True
+    ts = await _card_arranged_ts(db, bid, a_gid, original_id, card)
+    if not ts:
+        return False
+    start, _ = _business_window(now)
+    return float(ts) < start.timestamp()
+
+
+async def expire_previous_day_cards(bot, bid, a_gid, now=None) -> int:
+    """19:00 day cut: switch unclosed previous-day card-face buttons to '🗓 已切日'.
+
+    Only reply_markup is edited (A master card and every B copy); the 4-line card body
+    and the saved 卡资料 amounts are never touched. Idempotent via card['expired_cut'].
+    """
+    start, _ = _business_window(now)
+    lo = start.timestamp()
+    expired = 0
+    async with asynccontextmanager(get_db)() as db:
+        prefix = _key(bid, 'card', a_gid) + ':'
+        rows = (await db.scalars(select(SystemConfig).where(
+            SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+        targets = []
+        for row in rows:
+            try:
+                card = json.loads(row.value) if row.value else None
+            except ValueError:
+                continue
+            if not isinstance(card, dict) or not card.get('arranged') or card.get('expired_cut'):
+                continue
+            if card.get('voided') or _is_withdrawn_state(card) or _is_completed(card):
+                continue
+            try:
+                original_id = int(row.key.rsplit(':', 1)[1])
+            except ValueError:
+                continue
+            ts = await _card_arranged_ts(db, bid, a_gid, original_id, card)
+            if not ts or float(ts) >= lo:
+                continue
+            targets.append((row.key, original_id, card))
+        for key, original_id, card in targets:
+            pair_id = card.get('id')
+            try:
+                if pair_id:
+                    ident = await _read(db, _key(bid, 'pause_source', pair_id, a_gid, original_id))
+                    if ident:
+                        _cancel_withdraw_reminder(bid, ident)
+            except Exception as exc:
+                logger.info('Day-cut reminder cancel skipped (%s)', type(exc).__name__)
+            data = dict(card.get('data') or {})
+            data.pop('pending_withdraw', None)
+            card['data'] = data
+            card.pop('pending_withdraw', None)
+            card['expired_cut'] = True
+            try:
+                await _write(db, key, card)
+                await db.commit()
+            except Exception as exc:
+                logger.warning('Day-cut card flag save failed (%s)', type(exc).__name__)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                continue
+            if not pair_id:
+                expired += 1
+                continue
+            markup = _expired_card_keyboard(pair_id, original_id, data)
+            if card.get('notice'):
+                try:
+                    await _set_markup_by_id(bot, a_gid, card['notice'], markup)
+                except Exception as exc:
+                    logger.info('Day-cut A card refresh skipped (%s)', type(exc).__name__)
+            b_gid = card.get('peer')
+            if b_gid:
+                for mid in _b_note_ids(card):
+                    try:
+                        await _set_markup_by_id(bot, b_gid, mid, markup)
+                    except Exception as exc:
+                        logger.info('Day-cut B card refresh skipped (%s)', type(exc).__name__)
+            expired += 1
+    if expired:
+        logger.info('Day cut: %d previous-day card(s) marked 已切日 in chat %s', expired, a_gid)
+    return expired
+
+
+async def expire_all_previous_day_cards(bot, now=None) -> int:
+    """Run expire_previous_day_cards for every A group that has card records."""
+    bid = getattr(bot, 'id', None)
+    if not bid:
+        return 0
+    prefix = f'group_sync:{bid}:card:'
+    gids = set()
+    async with asynccontextmanager(get_db)() as db:
+        keys = (await db.scalars(select(SystemConfig.key).where(
+            SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    for key in keys:
+        parts = key.split(':')
+        if len(parts) == 5:
+            try:
+                gids.add(int(parts[3]))
+            except ValueError:
+                continue
+    total = 0
+    for gid in sorted(gids):
+        try:
+            total += await expire_previous_day_cards(bot, bid, gid, now=now)
+        except Exception:
+            logger.exception('Day-cut card expiry failed for chat %s', gid)
+    return total
+
+
 async def _card_face_toast(db, bid, gid, pair, original_id) -> str:
     """Status toast for a clicked card-face button (A master card or any B copy)."""
     card = None
@@ -3182,6 +3324,12 @@ async def _card_face_toast(db, bid, gid, pair, original_id) -> str:
                 break
     if not isinstance(card, dict):
         return _CARD_STATUS_TOAST_FALLBACK
+    if card.get('arranged'):
+        try:
+            if await _card_past_day_cut(db, bid, a_gid, original_id, card):
+                return _EXPIRED_CUT_TOAST
+        except Exception as exc:
+            logger.info('Day-cut toast check skipped (%s)', type(exc).__name__)
     pending = False
     if not card.get('voided') and not _is_withdrawn_state(card) and not _is_completed(card):
         data = card.get('data') or {}
@@ -3831,7 +3979,8 @@ async def _refresh_b_note_markups(bot, b_gid, pair_id, original_id, card,
     w = bool(withdrawn or _is_withdrawn_state(card))
     c = bool(completed or _is_completed(card))
     d = _is_dispatched(card) if dispatched is None else bool(dispatched)
-    markup = _b_note_keyboard(pair_id, original_id, data, withdrawn=w, completed=c, dispatched=d)
+    markup = _b_note_keyboard(pair_id, original_id, data, withdrawn=w, completed=c, dispatched=d,
+                              expired=bool((card or {}).get('expired_cut')))
     for mid in _b_note_ids(card):
         await _set_markup_by_id(bot, b_gid, mid, markup)
 
@@ -3848,7 +3997,8 @@ async def _refresh_all_card_buttons(bot, a_gid, b_gid, pair_id, original_id, car
         await _set_markup_by_id(
             bot, a_gid, card['notice'],
             _card_keyboard(pair_id, original_id, arranged=bool(card.get('arranged')),
-                           data=data, withdrawn=w, completed=c, dispatched=d),
+                           data=data, withdrawn=w, completed=c, dispatched=d,
+                           expired=bool(card.get('expired_cut'))),
         )
     if b_gid:
         await _refresh_b_note_markups(
@@ -4746,10 +4896,19 @@ async def edit_day_remark(update, context):
         await db.commit()
         current = (card.get('data') or {}).get('金额') or '—'
     try:
-        await context.bot.send_message(
+        sent = await context.bot.send_message(
             chat_id=gid, reply_to_message_id=query.message.message_id, allow_sending_without_reply=True,
             text=f'<b>修改备注金额</b>\n\n请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
+        if sent is not None and getattr(sent, 'message_id', None):
+            async with asynccontextmanager(get_db)() as db:
+                ed = await _read(db, _day_note_key(bid, gid, uid))
+                if isinstance(ed, dict):
+                    ed['prompt_msg_id'] = sent.message_id
+                    ed.setdefault('chat_id', gid)
+                    ed.setdefault('user_id', uid)
+                    await _write(db, _day_note_key(bid, gid, uid), ed)
+                    await db.commit()
     except TelegramError:
         pass
     await _safe_answer_query(query)
@@ -4866,7 +5025,7 @@ async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
     if edit.get('prompt_msg_id'):
         try:
             await context.bot.delete_message(chat_id=gid, message_id=edit['prompt_msg_id'])
-        except TelegramError:
+        except Exception:
             pass
     await _set_card_remark(db, context, bid, gid, edit['original'], card, value)
     await msg.reply_text(f'已改为 {value}')
@@ -5213,10 +5372,19 @@ async def master_remark_edit(update, context):
         await db.commit()
         current = (card.get('data') or {}).get('金额') or '—'
     try:
-        await context.bot.send_message(
+        sent = await context.bot.send_message(
             chat_id=gid, reply_to_message_id=card['notice'], allow_sending_without_reply=True,
             text=f'<b>修改备注金额</b>\n\n请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
+        if sent is not None and getattr(sent, 'message_id', None):
+            async with asynccontextmanager(get_db)() as db:
+                ed = await _read(db, _day_note_key(bid, gid, uid))
+                if isinstance(ed, dict):
+                    ed['prompt_msg_id'] = sent.message_id
+                    ed.setdefault('chat_id', gid)
+                    ed.setdefault('user_id', uid)
+                    await _write(db, _day_note_key(bid, gid, uid), ed)
+                    await db.commit()
     except TelegramError:
         pass
     await _safe_answer_query(query)

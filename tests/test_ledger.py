@@ -36,7 +36,7 @@ def update(text, mid=1, uid=1, gid=-10, reply=None):
     return NS(message=msg,effective_message=msg,effective_user=user,effective_chat=NS(id=gid,title='测试群',type='supergroup'))
 
 def context():
-    return NS(bot=NS(get_chat_member=AsyncMock(return_value=NS(status='member'))),application=NS(bot_data={}))
+    return NS(bot=NS(id=900, get_chat_member=AsyncMock(return_value=NS(status='member'))),application=NS(bot_data={}))
 
 class LedgerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -72,7 +72,8 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         rows=await self.rows()
         self.assertEqual(len(rows),4)
         self.assertTrue(rows[0].is_correction)
-        self.assertEqual(Calculator.calculate_summary(rows)['net_amount'],Decimal('502.75'))
+        # +100u = 730 CNY; 下发20u = 146; -73 CNY correction; 下发-7.3U = -53.29; net = 657 - 92.71 - 19.71 fee
+        self.assertEqual(Calculator.calculate_summary(rows)['net_amount'],Decimal('544.58'))
         await billing.handle_deposit(update('+0.123456u*0',5),context())
         r=(await self.rows())[0]
         self.assertEqual(r.amount,Decimal('0.123456'))

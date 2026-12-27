@@ -16,6 +16,8 @@ STATUS_VOIDED = 'voided'                      # 🚫 已作废
 WITHDRAWN_REMARK = '🔴 已撤卡'
 COMPLETED_REMARK = '🟣 已完结'
 VOIDED_REMARK = '🚫 已作废'
+EXPIRED_CUT_REMARK = '🗓 已切日'
+EXPIRED_CUT_TOAST = '该卡已过日切，如需继续请重新排卡'
 ARRANGING_LABEL = '⌛ 排卡中'
 PRIORITY_SUFFIX = ' 麻烦优先安排'
 
@@ -316,3 +318,18 @@ def withdraw_done_html(summary: str = '') -> str:
     if summary:
         return f'<b>{WITHDRAWN_REMARK}</b>\n{h(summary)}'
     return f'<b>{WITHDRAWN_REMARK}</b>'
+
+
+def card_expired_button_label(data) -> str:
+    """Card-face button after the 19:00 day cut: '🗓 已切日' (+ ' · 备注' when present)."""
+    data = data or {}
+    amount = str(data.get('金额') or '').strip()
+    note = str(data.get('备注') or '').strip()
+    extra = str(data.get('B备注') or '').strip()
+    remark = ' '.join(p for p in (amount, note, extra) if p)
+    if remark:
+        star = '🌟' if data.get('优先') else ''
+        return f'{EXPIRED_CUT_REMARK} · {star}{remark}'
+    if data.get('优先'):
+        return f'🌟 {EXPIRED_CUT_REMARK}'
+    return EXPIRED_CUT_REMARK
