@@ -1794,7 +1794,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         # Legacy withdrawn-row button still answers the toast.
         upd, q = self.cb(f'yamdaydown:{card["id"]}:{original_id}', day_id)
         await group_sync.day_withdrawn_noop(upd, self.ctx)
-        self.assertEqual(q.answer.call_args.args[0], '该卡已下卡')
+        self.assertEqual(q.answer.call_args.args[0], '该卡已撤卡')
         # New withdrawn row opens a panel with only ‹ 返回 / 收起.
         upd, q = self.cb(btn.callback_data, day_id, media=False)
         await group_sync.open_day_card(upd, self.ctx)
@@ -1936,7 +1936,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         self.assertEqual(kb.inline_keyboard[0][0].callback_data, 'yamcarddown')
         upd, q = self.cb('yamcarddown', card['notice'])
         await group_sync.card_withdrawn_noop(upd, self.ctx)
-        self.assertEqual(q.answer.call_args.args[0], '该卡已下卡')
+        self.assertEqual(q.answer.call_args.args[0], '该卡已撤卡')
 
     async def test_relay_is_two_lines_under_master_card(self):
         original_id, card = await self._arranged_card()
@@ -2332,7 +2332,7 @@ class YamV3Tests(DailyCardInteractiveTests):
         # Clicking ✏️ 修改 while arranged & active is blocked
         upd, q = self.cb(f'yamcardmod:0:{token}', 5001)
         await group_sync.edit_archive_prompt(upd, self.ctx)
-        self.assertIn('已排出去，不可直接修改', q.answer.call_args.args[0])
+        self.assertIn('该卡在线中，请先完结或撤卡后再修改', q.answer.call_args.args[0])
         self.assertTrue(q.answer.call_args.kwargs.get('show_alert'))
         self.assertFalse(self.bot.send_message.called)
         # Non-correction operations (优先 / 改额 / 撤卡 / B确认) never edit A or B card text/caption
@@ -2347,7 +2347,7 @@ class YamV3Tests(DailyCardInteractiveTests):
         # Still blocked while withdrawal is pending (not yet confirmed by B)
         upd, q = self.cb(f'yamcardmod:0:{token}', 5001)
         await group_sync.edit_archive_prompt(upd, self.ctx)
-        self.assertIn('已排出去，不可直接修改', q.answer.call_args.args[0])
+        self.assertIn('该卡在线中，请先完结或撤卡后再修改', q.answer.call_args.args[0])
         # B confirms withdrawal
         await self._b_confirm_pending()
         # Verify NO edit_message_text or edit_message_caption ever targeted A or B card messages
@@ -2484,7 +2484,7 @@ class PrivateArchiveTests(ArchiveAndQuickSelectTests):
         self.bot.send_message.reset_mock()
         upd, q = self.pcb(f'yamcardmod:0:{token}')
         await group_sync.edit_archive_prompt(upd, self.ctx)
-        self.assertIn('已排出去，不可直接修改', q.answer.call_args.args[0])
+        self.assertIn('该卡在线中，请先完结或撤卡后再修改', q.answer.call_args.args[0])
         self.assertFalse(self.bot.send_message.called)
 
     async def test_non_admin_private_denied_without_leaking(self):
@@ -2881,11 +2881,11 @@ class ResendAndMultiCopyRelayTests(WithdrawRemarkTests):
         self.bot.send_photo.reset_mock()
         upd, q = self.cb(f"yamcardresend:{card['id']}:{original_id}", card['notice'])
         await group_sync.resend_card_prompt(upd, self.ctx)
-        self.assertEqual(q.answer.call_args.args[0], '该卡已下卡')
+        self.assertEqual(q.answer.call_args.args[0], '该卡已撤卡')
         self.assertTrue(q.answer.call_args.kwargs.get('show_alert'))
         upd, q = self.cb(f"yamcardresendok:{card['id']}:{original_id}", card['notice'])
         await group_sync.confirm_resend_card(upd, self.ctx)
-        self.assertEqual(q.answer.call_args.args[0], '该卡已下卡')
+        self.assertEqual(q.answer.call_args.args[0], '该卡已撤卡')
         self.bot.send_photo.assert_not_called()
 
 

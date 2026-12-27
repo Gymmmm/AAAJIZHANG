@@ -48,6 +48,11 @@ from .card_ux import (
 
 logger = logging.getLogger(__name__)
 
+DUPLICATE_ACTIVE_TEXT = '该卡当前已在排卡中，请勿重复排卡'
+IN_FLIGHT_TEXT = '正在处理中，请稍候'
+_ARRANGING_INFLIGHT = set()   # (gid, original_id) of draft cards being confirmed
+_REARRANGE_INFLIGHT = set()   # (gid, name|bank) of cards being re-arranged
+
 
 async def _safe_answer_query(query, text=None, show_alert=False):
     """Answer a callback query safely, ignoring stale/expired query IDs."""
@@ -421,7 +426,7 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
             old = await _read(db, old_key)
             if old:
                 if old.get('confirmed'):
-                    return '该卡已确认下卡。', True, 'confirmed'
+                    return '该卡已确认撤卡。', True, 'confirmed'
                 if pending_correction and not old.get('pending_correction'):
                     old['pending_correction'] = True
                     if correction_uid:
@@ -429,7 +434,7 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
                     await _write(db, old_key, old)
                     await db.commit()
                 _schedule_withdraw_reminder(context.bot, bid, previous)
-                return '撤卡通知已发送，等待对方群确认下卡。', True, 'pending'
+                return '撤卡通知已发送，等待 B 群确认撤卡。', True, 'pending'
         card = await _read(db, _key(bid, 'card', gid, original_id))
         dispatched = _is_dispatched(card)
         summary = _card_summary_line(card)
@@ -601,12 +606,13 @@ async def confirm_pause(update, context):
         cdata = (src_card.get('data') or {}) if isinstance(src_card, dict) else {}
         cname = str(cdata.get('姓名') or '').strip()
         cbank = _card_bank(cdata)
+        wd_emoji, wd_word = WITHDRAWN_REMARK.split(' ', 1)
         if cname and cbank:
-            feedback = f'🔴 {cname} · {cbank} 已撤卡'
+            feedback = f'{wd_emoji} {cname} · {cbank} {wd_word}'
         elif cname:
-            feedback = f'🔴 {cname} 已撤卡'
+            feedback = f'{wd_emoji} {cname} {wd_word}'
         else:
-            feedback = '🔴 已撤卡'
+            feedback = WITHDRAWN_REMARK
         reply_to = (src_card.get('notice') if isinstance(src_card, dict) and src_card.get('notice')
                     else request['original'])
         if not await _deliver_withdraw_feedback(context.bot, request, feedback, reply_to):
@@ -1045,7 +1051,8 @@ def _absorb(pending: dict, msg) -> bool:
         pending['amount'] = amount
         took = True
     extras = _extra_remark_lines(text)
-    if extras and (fields or amount or media):
+    if extras and (fields or amount or media or any(
+            re.match(r'^备注\s*[:：=]', ln.strip()) for ln in text.splitlines())):
         data = dict(pending.get('data') or {})
         old = [x for x in str(data.get('备注') or '').split(' ') if x]
         for line in extras:
@@ -1063,6 +1070,13 @@ def _extra_remark_lines(text) -> list:
     for line in (text or '').splitlines():
         s = line.strip()
         if not s:
+            continue
+        labeled = re.match(r'^备注\s*[:：=]\s*(.+)$', s)
+        if labeled:
+            value = labeled.group(1).strip()
+            # 「备注：5万内」 is an amount (handled by _parse_amount); other values are the 备注.
+            if value and not _parse_amount(s):
+                out.append(value)
             continue
         if re.match(r'^(?:姓名|名字|开户行|卡号|银行卡号|银行|金额|备注)(?:\s*[:：]|\s|$)', s):
             continue
@@ -1148,8 +1162,10 @@ async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context
             elif hasattr(msg, 'reply_photo'):
                 notice = await msg.reply_photo(photo=file_id, caption=_card_text(data), reply_markup=keyboard)
                 notice_media = 'photo'
-        except Exception:
+        except Exception as exc:
             notice = None
+            logger.warning('Card photo send failed in A group (%s: %s); falling back to plain text',
+                           type(exc).__name__, exc)
     if notice is None:
         try:
             notice = await msg.reply_text(
@@ -1717,13 +1733,60 @@ def _archive_edit_key(bid, gid, uid):
     return _key(bid, 'archive_edit', gid, uid)
 
 
-ARRANGED_EDIT_BLOCKED_TEXT = (
-    '该卡已排出去，不可直接修改；如需更改请回复原卡发送「纠错」或先完成撤卡确认后再重录。'
-)
-ARRANGED_EDIT_BLOCKED_HTML = (
-    '<b>该卡已排出去，不可直接修改</b>\n'
-    '如需更改，请回复原卡发送「纠错」，或先完成撤卡确认后再重录。'
-)
+ARRANGED_EDIT_BLOCKED_TEXT = '该卡在线中，请先完结或撤卡后再修改'
+ARRANGED_EDIT_BLOCKED_HTML = '<b>该卡在线中，请先完结或撤卡后再修改</b>'
+
+
+async def _has_active_same_name_bank(db, bid, gid, item) -> bool:
+    """True if an online card (已排卡 / 已派单 / 撤卡待确认) with the same 姓名 + 银行
+    exists in the current 19:00 business-day window. Unlike _has_active_arranged_card,
+    a shared 卡号 alone does not count: the duplicate guard is strictly 姓名 + 银行."""
+    target = _name_bank_key(item or {})
+    if not target or '|' not in target:
+        return await _has_active_arranged_card(db, bid, gid, item)
+    start, end = _business_window()
+    lo, hi = start.timestamp(), end.timestamp()
+    confirmed = set()
+    pauses = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
+    for row in pauses:
+        try:
+            req = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if isinstance(req, dict) and req.get('confirmed'):
+            if req.get('source') == gid:
+                confirmed.add(req.get('original'))
+            elif req.get('peer') == gid:
+                mapped = await _read(db, _key(bid, 'msg', req.get('source'), req.get('original')))
+                if isinstance(mapped, dict):
+                    confirmed.add(mapped.get('message'))
+    prefix = _key(bid, 'card', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    for row in rows:
+        try:
+            card = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(card, dict) or not card.get('arranged'):
+            continue
+        try:
+            original_id = int(row.key.rsplit(':', 1)[1])
+        except ValueError:
+            continue
+        if _is_withdrawn(card) or _is_completed(card) or original_id in confirmed or card.get('voided'):
+            continue
+        ts = card.get('arranged_at')
+        if not ts:
+            link = await db.scalar(select(SystemConfig).where(
+                SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+            ts = _db_utc_epoch(link.created_at) if link is not None else None
+        if not ts or not (lo <= ts < hi):
+            continue
+        if _name_bank_key(card.get('data') or {}) == target:
+            return True
+    return False
 
 
 async def _has_active_arranged_card(db, bid, gid, item) -> bool:
@@ -2235,6 +2298,8 @@ async def confirm_saved_identity(update, context):
         if index is None or index >= len(items):
             return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
         item = items[index]
+        if await _has_active_arranged_card(db, bid, gid, item):
+            return await _safe_answer_query(query, DUPLICATE_ACTIVE_TEXT, show_alert=True)
         pending = await _identity_pending(db, bid, pair, item, item.get('金额') or None)
         photo_ok = await _resolve_photo(db, bid, pending)
         missing = _missing(pending, photo_ok)
@@ -2590,6 +2655,26 @@ async def arrange_card(update, context):
             return await _safe_answer_query(query, '该卡已作废', show_alert=True)
         if card.get('cancelled'):
             return await _safe_answer_query(query, '已取消排卡', show_alert=True)
+        if await _has_active_same_name_bank(db, bid, gid, card.get('data') or {}):
+            return await _safe_answer_query(query, DUPLICATE_ACTIVE_TEXT, show_alert=True)
+        flight = (gid, original_id)
+        if flight in _ARRANGING_INFLIGHT:
+            return await _safe_answer_query(query, IN_FLIGHT_TEXT, show_alert=True)
+        _ARRANGING_INFLIGHT.add(flight)
+        try:
+            await _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, original_id, card)
+        finally:
+            _ARRANGING_INFLIGHT.discard(flight)
+
+
+async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, original_id, card):
+    draft_markup = _card_keyboard(
+        pair_id, original_id, arranged=False, data=card.get('data'),
+        record_only=bool(card.get('record_only')),
+    )
+    b_sent = False
+    committed = False
+    try:
         # Show transient ⌛ 排卡中 (never ⏳) while syncing to B
         await _set_query_markup(query, InlineKeyboardMarkup([[
             InlineKeyboardButton(ARRANGING_LABEL, callback_data='yamcardnoop')
@@ -2609,8 +2694,10 @@ async def arrange_card(update, context):
                     note = await context.bot.send_photo(
                         chat_id=pair['peer'], photo=file_id, caption=note_text, reply_markup=note_markup)
                     note_media = 'photo'
-            except Exception:
+            except Exception as exc:
                 note = None
+                logger.warning('Card photo send to B group failed while arranging (%s: %s); falling back to plain text',
+                               type(exc).__name__, exc)
         if note is None:
             try:
                 note = await context.bot.send_message(
@@ -2619,10 +2706,7 @@ async def arrange_card(update, context):
             except TelegramError:
                 await _set_query_markup(query, _arrange_retry_keyboard(pair_id, original_id))
                 return await _safe_answer_query(query, '排卡同步失败', show_alert=True)
-        await _write(db, _key(bid, 'msg', gid, original_id),
-                     {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
-        await _write(db, _key(bid, 'msg', pair['peer'], note.message_id),
-                     {'id': pair['id'], 'peer': gid, 'message': original_id})
+        b_sent = True
         card['arranged'] = True
         card['record_only'] = False
         card['note'] = note.message_id
@@ -2631,15 +2715,52 @@ async def arrange_card(update, context):
             notes.append(note.message_id)
         card['notes'] = notes
         card['arranged_at'] = time.time()
-        await _clear_amount_edits(db, bid, gid, original_id)
         card['note_media'] = note_media
-        await _write(db, _key(bid, 'card', gid, original_id), card)
-        await db.commit()
+        try:
+            await _write(db, _key(bid, 'msg', gid, original_id),
+                         {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
+            await _write(db, _key(bid, 'msg', pair['peer'], note.message_id),
+                         {'id': pair['id'], 'peer': gid, 'message': original_id})
+            await _clear_amount_edits(db, bid, gid, original_id)
+            await _write(db, _key(bid, 'card', gid, original_id), card)
+            await db.commit()
+            committed = True
+        except Exception:
+            # B already has the card: never leave A stuck on ⌛ 排卡中, and never offer a
+            # retry that would send B a duplicate. Show the arranged buttons instead.
+            logger.exception('Arrange DB write failed after B-group send (gid=%s original=%s b_msg=%s)',
+                             gid, original_id, note.message_id)
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            try:
+                await _set_query_markup(
+                    query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
+            except Exception:
+                logger.exception('Arrange fallback markup failed (gid=%s original=%s)', gid, original_id)
+            return await _safe_answer_query(query, '已排卡')
         await _set_query_markup(
             query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
         await _send_arrange_notice(context.bot, gid, card.get('notice') or query.message.message_id)
         await _refresh_day_lists(context.bot, db, bid, gid)
         await _safe_answer_query(query, '已排卡')
+    except Exception:
+        logger.exception('Arrange failed unexpectedly (gid=%s original=%s b_sent=%s committed=%s)',
+                         gid, original_id, b_sent, committed)
+        try:
+            if b_sent:
+                # B already received the card: show arranged buttons, never the draft/retry buttons.
+                await _set_query_markup(
+                    query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
+            else:
+                await _set_query_markup(query, draft_markup)
+        except Exception:
+            pass
+        try:
+            await _safe_answer_query(query, '已排卡' if b_sent else '排卡同步失败', show_alert=not b_sent)
+        except Exception:
+            pass
 
 
 ARRANGE_NOTICE_HTML = ARRANGE_NOTICE_TEXT
@@ -3327,8 +3448,10 @@ async def _send_b_card_copy(bot, pair, card, pair_id, original_id):
                 note = await bot.send_photo(
                     chat_id=pair['peer'], photo=file_id, caption=note_text, reply_markup=note_markup)
                 note_media = 'photo'
-        except Exception:
+        except Exception as exc:
             note = None
+            logger.warning('Card photo resend to B group failed (%s: %s); falling back to plain text',
+                           type(exc).__name__, exc)
     if note is None:
         try:
             note = await bot.send_message(
@@ -3360,7 +3483,7 @@ async def _resend_card_context(update, context, db):
         await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
         return None
     if _is_withdrawn(card):
-        await _safe_answer_query(query, '该卡已下卡', show_alert=True)
+        await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
         return None
     if not card.get('arranged'):
         await _safe_answer_query(query, '该卡片未排', show_alert=True)
@@ -3675,13 +3798,11 @@ def _arranged_today_text(start, end, items, page=0) -> str:
     """Concise 当日排卡 header (HTML). Cards themselves are two-button rows."""
     head = '<b>📋 当日排卡</b>\n' + _day_window_label(start, end)
     if not items:
-        return head + '\n当前没有在线卡'
-    order = (
-        (STATUS_WITHDRAW_PENDING, '🛑撤卡待确认'),
-        (STATUS_ARRANGED, '🟢已排卡'),
-        (STATUS_DISPATCHED, '🔵已派单'),
-        (STATUS_COMPLETED, '🟣已完结'),
-        (STATUS_WITHDRAWN, '🔴已撤卡'),
+        return head + '\n当日暂无排卡'
+    order = tuple(
+        (status, _status_badge(status))
+        for status in (STATUS_WITHDRAW_PENDING, STATUS_ARRANGED, STATUS_DISPATCHED,
+                       STATUS_COMPLETED, STATUS_WITHDRAWN)
     )
     parts = []
     for status, label in order:
@@ -4201,7 +4322,7 @@ async def day_withdrawn_noop(update, context):
     """Withdrawn row button on the 当日排卡 list: just tell the user the card is withdrawn."""
     query = update.callback_query
     if query:
-        await _safe_answer_query(query, '该卡已下卡')
+        await _safe_answer_query(query, '该卡已撤卡')
 
 
 async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
@@ -4276,7 +4397,7 @@ async def day_resend_prompt(update, context):
             return
         gid, bid, uid, pair, original_id, card = got
         if _is_withdrawn(card):
-            return await _safe_answer_query(query, '该卡已下卡', show_alert=True)
+            return await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
         _, _, items = await _arranged_today(db, bid, gid)
         if any(i['original'] == original_id and i.get('pending_withdraw') for i in items):
             return await _safe_answer_query(query, '该卡撤卡待确认，暂不能重发。', show_alert=True)
@@ -4463,7 +4584,7 @@ def _is_withdrawn(card) -> bool:
 async def card_withdrawn_noop(update, context):
     query = update.callback_query
     if query:
-        await _safe_answer_query(query, '该卡已下卡')
+        await _safe_answer_query(query, '该卡已撤卡')
 
 
 async def master_priority_prompt(update, context):
@@ -4477,7 +4598,7 @@ async def master_priority_prompt(update, context):
             return
         gid, bid, uid, pair, original_id, card = got
         if _is_withdrawn(card):
-            return await _safe_answer_query(query, '该卡已下卡')
+            return await _safe_answer_query(query, '该卡已撤卡')
         await _set_query_markup(query, _priority_confirm_keyboard(pair['id'], original_id))
     await _safe_answer_query(query, '确认优先派单？')
 
@@ -4494,7 +4615,7 @@ async def _master_priority_decide(update, context, confirm):
         if _is_withdrawn(card):
             await _set_query_markup(query, _card_keyboard(pair['id'], original_id, arranged=True,
                                                           data=card.get('data') or {}, withdrawn=True))
-            return await _safe_answer_query(query, '该卡已下卡')
+            return await _safe_answer_query(query, '该卡已撤卡')
         if confirm:
             data = dict(card.get('data') or {})
             data['优先'] = True
@@ -4525,7 +4646,7 @@ async def master_remark_edit(update, context):
             return
         gid, bid, uid, pair, original_id, card = got
         if _is_withdrawn(card):
-            return await _safe_answer_query(query, '该卡已下卡')
+            return await _safe_answer_query(query, '该卡已撤卡')
         await _write(db, _day_note_key(bid, gid, uid), {
             'original': original_id, 'expires': time.time() + CARD_PENDING_TTL})
         await db.commit()
@@ -4610,7 +4731,7 @@ async def day_priority(update, context):
             return
         gid, bid, uid, pair, original_id, card = got
         if _is_withdrawn(card):
-            return await _safe_answer_query(query, '该卡已下卡', show_alert=True)
+            return await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
         _, _, items = await _arranged_today(db, bid, gid)
         page = await _day_page_of(db, bid, gid, query.message.message_id, items)
         text, markup = await _day_prompt(db, bid, gid, pair, original_id, card, items, page,
@@ -4680,7 +4801,7 @@ async def day_unpriority_prompt(update, context):
             return
         gid, bid, uid, pair, original_id, card = got
         if _is_withdrawn(card):
-            return await _safe_answer_query(query, '该卡已下卡', show_alert=True)
+            return await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
         _, _, items = await _arranged_today(db, bid, gid)
         page = await _day_page_of(db, bid, gid, query.message.message_id, items)
         text, markup = await _day_prompt(db, bid, gid, pair, original_id, card, items, page,
@@ -4875,7 +4996,7 @@ async def day_amount_menu(update, context):
         _, _, items = await _arranged_today(db, bid, gid)
         item = _day_item_from_card(card, original_id, items)
         if item.get('withdrawn'):
-            return await _safe_answer_query(query, '该卡已下卡', show_alert=True)
+            return await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
         if item.get('pending_withdraw'):
             return await _safe_answer_query(query, '该卡撤卡待确认，暂不能改额。', show_alert=True)
         entry = await _day_view_of(db, bid, gid, query.message.message_id)
@@ -5182,78 +5303,128 @@ async def _day_rearrange_decide(update, context, confirm: bool):
             except TelegramError:
                 pass
             return await _safe_answer_query(query, '已取消')
-        # Prepare fresh data (clear closed/dispatched/priority flags on the new card)
         old_data = card.get('data') or {}
-        new_data = {k: old_data[k] for k in ('姓名', '银行', '卡号', '开户行', '金额', '备注') if k in old_data}
-        card_text = _card_text(new_data, arranged=True)
-        file_id = card.get('photo_file_id')
-        photo_type = card.get('photo_type') or 'photo'
-        # Send new A master card first
-        a_msg = None
-        a_media = None
-        if file_id:
+        if await _has_active_same_name_bank(db, bid, gid, old_data):
+            return await _safe_answer_query(query, DUPLICATE_ACTIVE_TEXT, show_alert=True)
+        flight = (gid, _name_bank_key(old_data) or f'#{original_id}')
+        if flight in _REARRANGE_INFLIGHT:
+            return await _safe_answer_query(query, IN_FLIGHT_TEXT, show_alert=True)
+        _REARRANGE_INFLIGHT.add(flight)
+        try:
+            return await _day_rearrange_locked(
+                query, context, db, gid, bid, pair, original_id, card, old_data)
+        finally:
+            _REARRANGE_INFLIGHT.discard(flight)
+
+
+async def _day_rearrange_locked(query, context, db, gid, bid, pair, original_id, card, old_data):
+    # Re-check inside the lock: a previous tap may have just created the new online card.
+    if await _has_active_same_name_bank(db, bid, gid, old_data):
+        return await _safe_answer_query(query, DUPLICATE_ACTIVE_TEXT, show_alert=True)
+    # The old card must still be closed.
+    if not (_is_completed(card) or _is_withdrawn_state(card)):
+        return await _safe_answer_query(query, STATE_CHANGED_TOAST, show_alert=True)
+    try:
+        return await _day_rearrange_send(query, context, db, gid, bid, pair, original_id, card, old_data)
+    except Exception:
+        logger.exception('Re-arrange failed unexpectedly (gid=%s original=%s)', gid, original_id)
+        try:
+            await _safe_answer_query(query, '重新排卡失败', show_alert=True)
+        except Exception:
+            pass
+
+
+async def _day_rearrange_send(query, context, db, gid, bid, pair, original_id, card, old_data):
+    # Prepare fresh data (clear closed/dispatched/priority flags on the new card)
+    new_data = {k: old_data[k] for k in ('姓名', '银行', '卡号', '开户行', '金额', '备注') if k in old_data}
+    card_text = _card_text(new_data, arranged=True)
+    file_id = card.get('photo_file_id')
+    photo_type = card.get('photo_type') or 'photo'
+    # Send new A master card first
+    a_msg = None
+    a_media = None
+    if file_id:
+        try:
+            if photo_type == 'document':
+                a_msg = await context.bot.send_document(chat_id=gid, document=file_id, caption=card_text)
+                a_media = 'document'
+            else:
+                a_msg = await context.bot.send_photo(chat_id=gid, photo=file_id, caption=card_text)
+                a_media = 'photo'
+        except Exception as exc:
+            a_msg = None
+            logger.warning('Re-arrange photo send to A group failed (%s: %s); falling back to plain text',
+                           type(exc).__name__, exc)
+    if a_msg is None:
+        try:
+            a_msg = await context.bot.send_message(chat_id=gid, text=card_text)
+        except TelegramError:
+            return await _safe_answer_query(query, '重新排卡失败', show_alert=True)
+    new_oid = a_msg.message_id
+    b_markup = _b_note_keyboard(pair['id'], new_oid, new_data)
+    b_msg = None
+    b_media = None
+    if file_id:
+        try:
+            if photo_type == 'document':
+                b_msg = await context.bot.send_document(
+                    chat_id=pair['peer'], document=file_id, caption=card_text, reply_markup=b_markup)
+                b_media = 'document'
+            else:
+                b_msg = await context.bot.send_photo(
+                    chat_id=pair['peer'], photo=file_id, caption=card_text, reply_markup=b_markup)
+                b_media = 'photo'
+        except Exception as exc:
+            b_msg = None
+            logger.warning('Re-arrange photo send to B group failed (%s: %s); falling back to plain text',
+                           type(exc).__name__, exc)
+    if b_msg is None:
+        try:
+            b_msg = await context.bot.send_message(chat_id=pair['peer'], text=card_text, reply_markup=b_markup)
+        except TelegramError:
+            # Remove the just-sent A master card so no orphan card without a B copy remains.
             try:
-                if photo_type == 'document':
-                    a_msg = await context.bot.send_document(chat_id=gid, document=file_id, caption=card_text)
-                    a_media = 'document'
-                else:
-                    a_msg = await context.bot.send_photo(chat_id=gid, photo=file_id, caption=card_text)
-                    a_media = 'photo'
-            except Exception:
-                a_msg = None
-        if a_msg is None:
-            try:
-                a_msg = await context.bot.send_message(chat_id=gid, text=card_text)
+                await context.bot.delete_message(chat_id=gid, message_id=new_oid)
             except TelegramError:
-                return await _safe_answer_query(query, '重新排卡失败', show_alert=True)
-        new_oid = a_msg.message_id
-        b_markup = _b_note_keyboard(pair['id'], new_oid, new_data)
-        b_msg = None
-        b_media = None
-        if file_id:
-            try:
-                if photo_type == 'document':
-                    b_msg = await context.bot.send_document(
-                        chat_id=pair['peer'], document=file_id, caption=card_text, reply_markup=b_markup)
-                    b_media = 'document'
-                else:
-                    b_msg = await context.bot.send_photo(
-                        chat_id=pair['peer'], photo=file_id, caption=card_text, reply_markup=b_markup)
-                    b_media = 'photo'
-            except Exception:
-                b_msg = None
-        if b_msg is None:
-            try:
-                b_msg = await context.bot.send_message(chat_id=pair['peer'], text=card_text, reply_markup=b_markup)
-            except TelegramError:
-                return await _safe_answer_query(query, '同步到 B 群失败', show_alert=True)
-        a_markup = _card_keyboard(pair['id'], new_oid, arranged=True, data=new_data)
-        await _set_markup_by_id(context.bot, gid, new_oid, a_markup)
-        await _write(db, _key(bid, 'msg', gid, new_oid),
-                     {'id': pair['id'], 'peer': pair['peer'], 'message': b_msg.message_id})
-        await _write(db, _key(bid, 'msg', pair['peer'], b_msg.message_id),
-                     {'id': pair['id'], 'peer': gid, 'message': new_oid})
-        new_card = {
-            'id': pair['id'],
-            'peer': pair['peer'],
-            'notice': new_oid,
-            'notice_media': a_media,
-            'data': new_data,
-            'arranged': True,
-            'arranged_at': time.time(),
-            'note': b_msg.message_id,
-            'notes': [b_msg.message_id],
-            'note_media': b_media,
-            'photo_file_id': file_id,
-            'photo_type': photo_type,
-        }
+                try:
+                    await _set_markup_by_id(context.bot, gid, new_oid, None)
+                except Exception:
+                    pass
+            return await _safe_answer_query(query, '同步到 B 群失败', show_alert=True)
+    a_markup = _card_keyboard(pair['id'], new_oid, arranged=True, data=new_data)
+    await _set_markup_by_id(context.bot, gid, new_oid, a_markup)
+    await _write(db, _key(bid, 'msg', gid, new_oid),
+                 {'id': pair['id'], 'peer': pair['peer'], 'message': b_msg.message_id})
+    await _write(db, _key(bid, 'msg', pair['peer'], b_msg.message_id),
+                 {'id': pair['id'], 'peer': gid, 'message': new_oid})
+    new_card = {
+        'id': pair['id'],
+        'peer': pair['peer'],
+        'notice': new_oid,
+        'notice_media': a_media,
+        'data': new_data,
+        'arranged': True,
+        'arranged_at': time.time(),
+        'note': b_msg.message_id,
+        'notes': [b_msg.message_id],
+        'note_media': b_media,
+        'photo_file_id': file_id,
+        'photo_type': photo_type,
+    }
+    try:
         await _write(db, _key(bid, 'card', gid, new_oid), new_card)
         await db.commit()
-        await _send_arrange_notice(context.bot, gid, new_oid)
-        _, _, items = await _arranged_today(db, bid, gid)
-        await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'list')
-        await db.commit()
-        await _refresh_day_lists(context.bot, db, bid, gid)
+    except Exception:
+        logger.exception('Re-arrange DB write failed after A/B send (gid=%s new=%s)', gid, new_oid)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+    await _send_arrange_notice(context.bot, gid, new_oid)
+    _, _, items = await _arranged_today(db, bid, gid)
+    await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'list')
+    await db.commit()
+    await _refresh_day_lists(context.bot, db, bid, gid)
     await _safe_answer_query(query, '已排卡')
 
 
@@ -5331,7 +5502,7 @@ async def correct_card(update, context):
                 'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                 'data': {}, 'has_photo': False, 'amount': None})
             await db.commit()
-            return await msg.reply_text('<b>🚫 该卡已下卡</b>\n请直接发送新的卡信息、身份证照片和金额重新录入。', parse_mode=HTML)
+            return await msg.reply_text('<b>🚫 该卡已撤卡</b>\n请直接发送新的卡信息、身份证照片和金额重新录入。', parse_mode=HTML)
         pair_id = pair['id']
         notice_id = card.get('notice')
     # Case B: arranged and active -> initiate withdrawal loop with pending_correction=True
@@ -5340,7 +5511,7 @@ async def correct_card(update, context):
         source_notice=notice_id, pending_correction=True, correction_uid=uid, notify_a=False)
     if not sent:
         return await msg.reply_text(status)
-    await msg.reply_text('<b>🛑 该卡已排</b>\n已向 B 群发送撤卡通知，等待 B 群确认下卡后自动进入纠错重录。', parse_mode=HTML)
+    await msg.reply_text('<b>🛑 该卡已排</b>\n已向 B 群发送撤卡通知，等待 B 群确认撤卡后自动进入纠错重录。', parse_mode=HTML)
 
 
 async def collect_private_archive(update, context) -> bool:
