@@ -898,8 +898,8 @@ _AMOUNT_NUM = r'(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?'
 _RANGE_SEP = r'\s*[-~～—–]\s*'
 # single amount (10万内) or range (2-3万 / 2~3 / 2～3万)
 _AMOUNT_VALUE = (r'[¥￥]?\s*' + _AMOUNT_NUM + r'(?:' + _RANGE_SEP + _AMOUNT_NUM + r')?' + _AMOUNT_SUFFIX)
-# 「金额」/「备注」 label, colon optional, spaces optional: 金额 10万内 / 金额：10万 / 金额10万
-_LABELED_AMOUNT = re.compile(r'(?:金额|备注)\s*[:：=]?\s*(' + _AMOUNT_VALUE + r')(?![\d.])')
+# 「金额」/「额度」/「备注」 label, colon optional, spaces optional: 金额 10万内 / 额度：10万 / 金额10万
+_LABELED_AMOUNT = re.compile(r'(?:金额|额度|备注)\s*[:：=]?\s*(' + _AMOUNT_VALUE + r')(?![\d.])')
 _LINE_AMOUNT = re.compile(r'^\s*(' + _AMOUNT_VALUE + r')\s*[。.!！]?\s*$')
 _CARD_LABEL = re.compile(r'(?:卡号|银行卡号|身份证号|身份证|证件号|手机号|手机|电话|联系方式)\s*[:：]?')
 _RANGE_PARTS = re.compile(
@@ -969,7 +969,7 @@ def _normalize_amount(value: str) -> str:
 
 
 def _parse_amount(text: str):
-    """Amount from 「金额」/「备注」 (colon and spaces optional) or a standalone amount line.
+    """Amount from 「金额」/「额度」/「备注」 (colon and spaces optional) or a standalone amount line.
 
     Accepts suffixes such as 万, w/W, k/K, 元, 块, 内, 以内, 左右, and ranges such as
     2-3万 / 2~3. Works on multi-line messages that also contain card info. Never
@@ -1283,7 +1283,7 @@ def _extra_remark_lines(text) -> list:
             if value and not _parse_amount(s):
                 out.append(value)
             continue
-        if re.match(r'^(?:姓名|名字|开户行|卡号|银行卡号|银行|金额|备注)(?:\s*[:：]|\s|$)', s):
+        if re.match(r'^(?:姓名|名字|开户行|卡号|银行卡号|银行|金额|额度|备注)(?:\s*[:：]|\s|$)', s):
             continue
         if _parse_amount(s):
             continue
@@ -1337,14 +1337,14 @@ def _missing(pending: dict, photo_ok: bool):
     if not photo_ok:
         missing.append('身份证照片')
     if not pending.get('amount'):
-        missing.append('金额')
+        missing.append('额度')
     return missing
 
 
 def _missing_text(missing) -> str:
     return ('<b>还缺少：' + '、'.join(missing) + '</b>\n'
             + '请继续发送补齐后再生成卡片。'
-            + ('\n金额可写「金额：xxx」或单独发送数字。' if '金额' in missing else '')
+            + ('\n额度可写「额度：xxx」或单独发送数字。' if '额度' in missing else '')
             + '\n30 分钟内有效。')
 
 
@@ -1416,7 +1416,7 @@ async def _find_group_pending(db, bid, gid, exclude_key=None):
 
 
 def _looks_like_amount_attempt(text: str) -> bool:
-    return bool(re.search(r'(?:金额|备注)', text or '')) or _parse_amount(text) is not None
+    return bool(re.search(r'(?:金额|额度|备注)', text or '')) or _parse_amount(text) is not None
 
 
 # ---------- Card archive (卡资料) and saved-identity quick select ----------
@@ -1710,7 +1710,7 @@ def _identity_detail_text(item, *, online_status=None, private=False) -> str:
         f"银行：{_h(_card_bank(item) or '—')}",
         f"卡号：{_h(item.get('卡号') or '—')}",
         f"开户行：{_h(item.get('开户行') or '—')}",
-        f"金额：{_h(item.get('金额') or '—')}",
+        f"额度：{_h(item.get('金额') or '—')}",
     ]
     if str(item.get('备注') or '').strip():
         lines.append(f"备注：{_h(item.get('备注').strip())}")
@@ -2067,8 +2067,8 @@ _PENDING_AMOUNT_INFLIGHT = set()  # pending keys whose preset amount is being ap
 
 
 def _missing_keyboard(missing):
-    """Buttons under a 还缺少 prompt: amount presets only when 金额 is the sole missing item."""
-    if list(missing or []) != ['金额']:
+    """Buttons under a 还缺少 prompt: amount presets only when 额度 is the sole missing item."""
+    if list(missing or []) != ['额度']:
         return _paika_cancel_keyboard()
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f'{code}万内', callback_data=f'yampendamt:{code}')
@@ -2168,7 +2168,7 @@ async def edit_archive_prompt(update, context):
         sent = await context.bot.send_message(
             chat_id=chat_id,
             text=(f'<b>✏️ 修改卡资料</b>\n{_h(_identity_label(item))}\n'
-                  '请回复本条消息，输入要更新的资料、身份证照片或金额。'),
+                  '请回复本条消息，输入要更新的资料、身份证照片或额度。'),
             reply_to_message_id=query.message.message_id if query.message else None,
             allow_sending_without_reply=True,
             reply_markup=_input_cancel_keyboard(),
@@ -2258,7 +2258,7 @@ PAIKA_ENTRY_TEXT = (
     '也可直接发送：\n'
     '· 卡信息\n'
     '· 身份证照片\n'
-    '· 金额\n\n'
+    '· 额度\n\n'
     '30 分钟内有效'
 )
 PAIKA_PAGE_SIZE = 6  # 2 columns x 3 rows
@@ -2311,16 +2311,16 @@ def _identity_summary_text(item) -> str:
         f"卡　号　{_h(card or '—')}",
         f"开户行　{_h(item.get('开户行') or '—')}",
         '',
-        f"金　额　{_h(amount)}",
+        f"额　度　{_h(amount)}",
     ]
     return '\n'.join(lines)
 
 def _confirm_keyboard(index):
-    """排卡 saved-card confirmation: [✅ 确认排卡] [✏️ 修改金额] / [‹ 返回] [取消]."""
+    """排卡 saved-card confirmation: [✅ 确认排卡] [✏️ 修改额度] / [‹ 返回] [取消]."""
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton('✅ 确认排卡', callback_data=f'yamcardok:{index}'),
-            InlineKeyboardButton('✏️ 修改金额', callback_data=f'yamcardedit:{index}'),
+            InlineKeyboardButton('✏️ 修改额度', callback_data=f'yamcardedit:{index}'),
         ],
         [
             InlineKeyboardButton('‹ 返回', callback_data=f'yamcardpickback:{index}'),
@@ -2459,7 +2459,7 @@ async def back_to_paika_entry(update, context):
 
 
 async def select_saved_identity(update, context):
-    """Name button: show brief summary with 确认排卡 / 修改金额."""
+    """Name button: show brief summary with 确认排卡 / 修改额度."""
     query = update.callback_query
     if not query:
         return
@@ -2513,13 +2513,13 @@ async def new_card_entry(update, context):
     try:
         if private:
             await query.edit_message_text(
-                '<b>✏️ 新增卡资料</b>\n请发送卡信息（姓名 / 银行 / 卡号 / 开户行）和身份证照片，金额可选。',
+                '<b>✏️ 新增卡资料</b>\n请发送卡信息（姓名 / 银行 / 卡号 / 开户行）和身份证照片，额度可选。',
                 reply_markup=_input_cancel_keyboard(),
                 parse_mode=HTML,
             )
         else:
             await query.edit_message_text(
-                '<b>✏️ 新增卡资料</b>\n请发送卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片和金额。',
+                '<b>✏️ 新增卡资料</b>\n请发送卡信息（姓名 / 银行 / 卡号 / 开户行）、身份证照片和额度。',
                 reply_markup=_input_cancel_keyboard(),
                 parse_mode=HTML,
             )
@@ -2679,7 +2679,7 @@ async def confirm_saved_identity(update, context):
 
 
 async def edit_saved_amount(update, context):
-    """修改金额: strictly bind saved card to (gid, uid, card_identity) and wait for new amount only."""
+    """修改额度: strictly bind saved card to (gid, uid, card_identity) and wait for new amount only."""
     query = update.callback_query
     if not query:
         return
@@ -2704,10 +2704,10 @@ async def edit_saved_amount(update, context):
         await _write(db, _key(bid, 'card_pending', gid, uid), pending)
         await db.commit()
         last = item.get('金额')
-        hint = f'（上次金额：{last}）' if last else ''
+        hint = f'（上次额度：{last}）' if last else ''
     try:
         await query.edit_message_text(
-            f'<b>修改金额</b>\n\n请发送新的金额{_h(hint)}，收到后直接排卡。\n30 分钟内有效。',
+            f'<b>修改额度</b>\n\n请发送新的额度{_h(hint)}，收到后直接排卡。\n30 分钟内有效。',
             parse_mode=HTML,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton('‹ 返回', callback_data=f'yamcardamtback:{index}'),
@@ -2719,7 +2719,7 @@ async def edit_saved_amount(update, context):
 
 
 async def back_from_saved_amount(update, context):
-    """[‹ 返回] on the 修改金额 prompt: back to that card's 请确认排卡信息 and drop the amount-waiting state."""
+    """[‹ 返回] on the 修改额度 prompt: back to that card's 请确认排卡信息 and drop the amount-waiting state."""
     query = update.callback_query
     if not query:
         return
@@ -2752,7 +2752,7 @@ async def back_from_saved_amount(update, context):
 async def start_collect_card(update, context):
     """Send 排卡 to start collecting. Reply to existing info, or send info next.
 
-    A card is generated only when 卡信息 + 身份证照片 + 金额 are all present
+    A card is generated only when 卡信息 + 身份证照片 + 额度 are all present
     (a stored ID photo for the same 姓名/卡号 counts as the photo).
     """
     if not _group(update):
@@ -2800,7 +2800,7 @@ async def start_collect_card(update, context):
                 '请直接发送：\n'
                 '· 卡信息\n'
                 '· 身份证照片\n'
-                '· 金额\n\n'
+                '· 额度\n\n'
                 '30 分钟内有效', parse_mode=HTML, reply_markup=_paika_cancel_keyboard())
         _remember_missing_prompt(pending, sent)
         await _write(db, _key(bid, 'card_pending', gid, uid), pending)
@@ -2845,13 +2845,13 @@ async def collect_card_info(update, context):
         if not isinstance(pending, dict):
             pending_key, pending = await _find_group_pending(db, bid, gid, exclude_key=own_key)
         if not isinstance(pending, dict):
-            if _looks_like_amount_attempt(text) and re.search(r'(?:金额|备注)', text):
+            if _looks_like_amount_attempt(text) and re.search(r'(?:金额|额度|备注)', text):
                 await msg.reply_text('<b>当前没有进行中的排卡收录</b>\n请先发送「排卡」开始收录。', parse_mode=HTML)
             return
         now = time.time()
         expires = pending.get('expires', 0)
         if expires + CARD_PENDING_GRACE < now:
-            if _looks_like_amount_attempt(text) and re.search(r'(?:金额|备注)', text):
+            if _looks_like_amount_attempt(text) and re.search(r'(?:金额|额度|备注)', text):
                 await msg.reply_text('<b>排卡收录已超时</b>\n请重新发送「排卡」后再发送资料。', parse_mode=HTML)
             return
         pair = await _active_pair(db, bid, gid)
@@ -2870,7 +2870,7 @@ async def collect_card_info(update, context):
                                      and replied.message_id == pending['prompt_msg_id'])
             if not new_amt:
                 if replied_to_prompt:
-                    await msg.reply_text('<b>⚠️ 金额格式不正确</b>\n请发送金额（如 5万内 或 8）。', parse_mode=HTML)
+                    await msg.reply_text('<b>⚠️ 额度格式不正确</b>\n请发送额度（如 5万内 或 8）。', parse_mode=HTML)
                 return
             if await _has_active_same_name_bank(db, bid, gid, pending.get('data') or {}):
                 await _write(db, pending_key, None)
@@ -2919,7 +2919,7 @@ async def collect_card_info(update, context):
 
 
 async def pending_amount_preset(update, context):
-    """[3万内]/[5万内]/[10万内]/[其他] on a 还缺少：金额 prompt of a pending 排卡 collection."""
+    """[3万内]/[5万内]/[10万内]/[其他] on a 还缺少：额度 prompt of a pending 排卡 collection."""
     query = update.callback_query
     if not query or not query.message:
         return
@@ -2928,7 +2928,7 @@ async def pending_amount_preset(update, context):
     except IndexError:
         code = ''
     if code not in PENDING_AMOUNT_PRESETS and code != 'other':
-        return await _safe_answer_query(query, '金额无效。', show_alert=True)
+        return await _safe_answer_query(query, '额度无效。', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         ids = await _callback_guard(update, context, db)
         if not ids:
@@ -2950,7 +2950,7 @@ async def pending_amount_preset(update, context):
             _remember_missing_prompt(pending, query.message)
             await _write(db, pending_key, pending)
             await db.commit()
-            text = '<b>请输入金额</b>（如 8万内、20万内 或直接发数字）\n30 分钟内有效。'
+            text = '<b>请输入额度</b>（如 8万内、20万内 或直接发数字）\n30 分钟内有效。'
             try:
                 await query.edit_message_text(text, parse_mode=HTML, reply_markup=_paika_cancel_keyboard())
             except TelegramError:
@@ -2963,7 +2963,7 @@ async def pending_amount_preset(update, context):
             amount = f'{code}万内'
             saved_only = bool(pending.get('saved_amount_only'))
             if saved_only and pending.get('owner_uid') not in (None, uid):
-                return await _safe_answer_query(query, '仅限发起修改金额的操作人。', show_alert=True)
+                return await _safe_answer_query(query, '仅限发起修改额度的操作人。', show_alert=True)
             if saved_only and await _has_active_same_name_bank(db, bid, gid, pending.get('data') or {}):
                 await _write(db, pending_key, None)
                 await db.commit()
@@ -2992,7 +2992,7 @@ async def pending_amount_preset(update, context):
                     await _write(db, pending_key, pending)
                     await db.commit()
                     return await _safe_answer_query(query, '卡片发送失败，请稍后重试。', show_alert=True)
-                return await _safe_answer_query(query, f'金额：{amount}')
+                return await _safe_answer_query(query, f'额度：{amount}')
             # Still missing something else (e.g. photo removed meanwhile): keep collecting.
             pending.pop('_key', None)
             if saved_only:
@@ -3004,7 +3004,7 @@ async def pending_amount_preset(update, context):
             _remember_missing_prompt(pending, sent)
             await _write(db, pending_key, pending)
             await db.commit()
-            return await _safe_answer_query(query, f'金额：{amount}')
+            return await _safe_answer_query(query, f'额度：{amount}')
         finally:
             _PENDING_AMOUNT_INFLIGHT.discard(pending_key)
 
@@ -3569,7 +3569,7 @@ async def _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
     if not isinstance(card, dict) or card.get('arranged') or card.get('record_only') or card.get('cancelled'):
         await _write(db, edit_key, None)
         await db.commit()
-        await msg.reply_text('<b>金额未修改</b>\n该卡片排卡中、已录入或不存在。', parse_mode=HTML)
+        await msg.reply_text('<b>额度未修改</b>\n该卡片排卡中、已录入或不存在。', parse_mode=HTML)
         return True
     data = dict(card.get('data') or {})
     data['金额'] = amount
@@ -3581,12 +3581,12 @@ async def _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
     await _set_markup_by_id(
         context.bot, gid, card['notice'],
         _card_keyboard(card['id'], edit['original'], arranged=False, data=data))
-    await msg.reply_text(f'<b>已更新金额</b>\n{_h(amount)}', parse_mode=HTML)
+    await msg.reply_text(f'<b>已更新额度</b>\n{_h(amount)}', parse_mode=HTML)
     return True
 
 
 async def edit_card_amount(update, context):
-    """💰 金额 button: start editing the amount of an unarranged card."""
+    """💰 额度 button: start editing the amount of an unarranged card."""
     query = update.callback_query
     if not query or not query.data or not query.message:
         return
@@ -3607,9 +3607,9 @@ async def edit_card_amount(update, context):
         if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
             return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '排卡中，不能修改金额。', show_alert=True)
+            return await _safe_answer_query(query, '排卡中，不能修改额度。', show_alert=True)
         if card.get('record_only'):
-            return await _safe_answer_query(query, '已录入，不能修改金额。', show_alert=True)
+            return await _safe_answer_query(query, '已录入，不能修改额度。', show_alert=True)
         if card.get('voided'):
             return await _safe_answer_query(query, '该卡已作废。', show_alert=True)
         if card.get('cancelled'):
@@ -3621,7 +3621,7 @@ async def edit_card_amount(update, context):
         current = (card.get('data') or {}).get('金额') or '—'
     try:
         await context.bot.send_message(
-            chat_id=gid, text=f'<b>修改金额</b>\n\n请回复本条消息，发送新的金额（当前：{_h(current)}）。\n30 分钟内有效。', parse_mode=HTML,
+            chat_id=gid, text=f'<b>修改额度</b>\n\n请回复本条消息，发送新的额度（当前：{_h(current)}）。\n30 分钟内有效。', parse_mode=HTML,
             reply_to_message_id=card['notice'], allow_sending_without_reply=True,
             reply_markup=ForceReply(selective=True))
     except Exception:
@@ -5037,7 +5037,7 @@ async def edit_day_remark(update, context):
     try:
         sent = await context.bot.send_message(
             chat_id=gid, reply_to_message_id=query.message.message_id, allow_sending_without_reply=True,
-            text=f'<b>修改备注金额</b>\n\n请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
+            text=f'<b>修改备注额度</b>\n\n请回复本条消息，发送新的备注额度，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
         if sent is not None and getattr(sent, 'message_id', None):
             async with asynccontextmanager(get_db)() as db:
@@ -5054,7 +5054,7 @@ async def edit_day_remark(update, context):
 
 
 def _parse_remark_amount(text):
-    """改备注金额: only 「X万内」 amounts. 5 / 5万 / 5万内 / 2.5万内 -> 5万内 / 2.5万内.
+    """改备注额度: only 「X万内」 amounts. 5 / 5万 / 5万内 / 2.5万内 -> 5万内 / 2.5万内.
 
     Pure numbers >= 1000 (e.g. 20000), ranges and arbitrary text are rejected.
     Returns (value or None, priority_suffix_typed).
@@ -5067,7 +5067,7 @@ def _parse_remark_amount(text):
             s = s[:-len(suffix)].strip()
             break
     s = re.sub(r'^[📝🌟]\s*', '', s).strip()
-    s = re.sub(r'^(?:备注|金额)\s*[:：]?\s*', '', s).strip()
+    s = re.sub(r'^(?:备注|金额|额度)\s*[:：]?\s*', '', s).strip()
     m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(万|萬|w|W)?\s*(内|以内)?', s)
     if not m:
         return None, priority
@@ -5089,7 +5089,7 @@ def _priority_only(text):
     """True when the edit text is only a priority marker (optionally with emoji / 备注 label)."""
     s = (text or '').strip()
     s = re.sub(r'^[📝🌟]\s*', '', s).strip()
-    s = re.sub(r'^(?:备注|金额)\s*[:：]?\s*', '', s).strip()
+    s = re.sub(r'^(?:备注|金额|额度)\s*[:：]?\s*', '', s).strip()
     return s in ('优先', '麻烦优先排单', '麻烦优先排单🔅', '麻烦优先派单', '麻烦优先派单🔅')
 
 
@@ -5134,7 +5134,7 @@ async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
     if not value:
         if not replied_to_prompt:
             return False
-        await msg.reply_text('<b>⚠️ 金额格式不正确</b>\n请直接输入数字（如 8）或「X万内」（如 5万内）。', parse_mode=HTML)
+        await msg.reply_text('<b>⚠️ 额度格式不正确</b>\n请直接输入数字（如 8）或「X万内」（如 5万内）。', parse_mode=HTML)
         return True
     # Reject editing if card has become completed / withdrawn / voided / pending_withdraw!
     pair_id = edit.get('pair_id') or card.get('id')
@@ -5146,7 +5146,7 @@ async def _apply_day_remark(db, context, msg, bid, gid, uid, key, edit):
     if _is_closed(card) or is_pending_wd:
         await _write(db, key, None)
         await db.commit()
-        await msg.reply_text('该卡已结束或撤卡确认中，无法修改金额')
+        await msg.reply_text('该卡已结束或撤卡确认中，无法修改额度')
         return True
     if typed_priority:
         card['data'] = dict(card.get('data') or {}, 优先=True)
@@ -5513,7 +5513,7 @@ async def master_remark_edit(update, context):
     try:
         sent = await context.bot.send_message(
             chat_id=gid, reply_to_message_id=card['notice'], allow_sending_without_reply=True,
-            text=f'<b>修改备注金额</b>\n\n请回复本条消息，发送新的备注金额，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
+            text=f'<b>修改备注额度</b>\n\n请回复本条消息，发送新的备注额度，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
         if sent is not None and getattr(sent, 'message_id', None):
             async with asynccontextmanager(get_db)() as db:
@@ -5864,7 +5864,7 @@ async def day_amount_menu(update, context):
         _, _, items = await _arranged_today(db, bid, gid)
         item = _day_item_from_card(card, original_id, items)
         if item.get('status') not in (STATUS_ARRANGED, STATUS_DISPATCHED):
-            return await _safe_answer_query(query, '该卡已结束或撤卡确认中，无法修改金额', show_alert=True)
+            return await _safe_answer_query(query, '该卡已结束或撤卡确认中，无法修改额度', show_alert=True)
         entry = await _day_view_of(db, bid, gid, query.message.message_id)
         origin = 'panel' if _day_from_panel(entry) else 'list'
         await _day_set_view(db, bid, gid, query.message.message_id, 'amount', original=original_id, origin=origin)
@@ -5909,7 +5909,7 @@ async def day_amount_preset(update, context):
     try:
         code = query.data.split(':')[3]
     except (IndexError, AttributeError):
-        return await _safe_answer_query(query, '金额无效。', show_alert=True)
+        return await _safe_answer_query(query, '额度无效。', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         got = await _day_callback_card(update, context, db)
         if not got:
@@ -5929,7 +5929,7 @@ async def day_amount_preset(update, context):
                     chat_id=gid,
                     reply_to_message_id=query.message.message_id,
                     allow_sending_without_reply=True,
-                    text=f'<b>✏️ 改额 · {name}</b>\n请回复本条输入新金额（直接打数字，如 8）',
+                    text=f'<b>✏️ 改额 · {name}</b>\n请回复本条输入新额度（直接打数字，如 8）',
                     parse_mode=HTML,
                     reply_markup=InlineKeyboardMarkup([[
                         InlineKeyboardButton('❌ 取消', callback_data=f'yamdayamtcancel:{pair["id"]}:{original_id}')
@@ -5952,7 +5952,7 @@ async def day_amount_preset(update, context):
             return await _safe_answer_query(query)
         amount = f'{code}万内'
         if amount not in DAY_AMOUNT_PRESETS:
-            return await _safe_answer_query(query, '金额无效', show_alert=True)
+            return await _safe_answer_query(query, '额度无效', show_alert=True)
         await _day_clear_amount_edit(db, bid, gid, uid, original_id)
         data = dict(card.get('data') or {})
         data['金额'] = amount

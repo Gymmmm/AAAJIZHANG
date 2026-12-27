@@ -103,7 +103,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         await self.call(group_sync.collect_card_info, CARD)
         await self.call(group_sync.collect_card_info, None, photo=self.photo())
         self.assertEqual(self.card_notices(), [])
-        self.assertIn('还缺少：金额', self.last())
+        self.assertIn('还缺少：额度', self.last())
         self.assertTrue(await self.pending())
 
     async def test_missing_card_info_prompts_and_no_card(self):
@@ -190,7 +190,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         src = self.msg(text=CARD)
         await self.call(group_sync.start_collect_card, '排卡', reply=src)
         self.assertEqual(self.card_notices(), [])
-        self.assertIn('还缺少：身份证照片、金额', self.last())
+        self.assertIn('还缺少：身份证照片、额度', self.last())
         p = await self.pending()
         self.assertEqual(p['data']['卡号'], '6222021234567890123')
         await self.call(group_sync.collect_card_info, None, photo=self.photo())
@@ -247,7 +247,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         await self.call(group_sync.start_collect_card, '排卡')
         await self.call(group_sync.collect_card_info, CARD)
         self.assertEqual(self.card_notices(), [])
-        self.assertIn('还缺少：金额', self.last())
+        self.assertIn('还缺少：额度', self.last())
 
     async def test_new_photo_updates_saved_file_id(self):
         await self._seed()
@@ -291,6 +291,11 @@ class AmountParsingTests(unittest.TestCase):
         CARD + '\n5': '5万内',
         CARD + '\n2-3': '2-3万',
         CARD + '\n金额：2~3万': '2-3万',
+        # 「额度」 label is accepted exactly like 「金额」 (backward compatible)
+        '额度 10万内': '10万内', '额度：10万': '10万', '额度:10万内': '10万内', '额度10万': '10万',
+        '额度 5': '5万内', '额度：5万内': '5万内', '额度 2-3': '2-3万', '额度：2~3万': '2-3万',
+        CARD + '\n额度 10万内': '10万内',
+        CARD + '\n额度：5万内': '5万内',
     }
     NEGATIVE = (
         '6222021234567890123', '6222 0212 3456 7890', '6217001234567890',  # card numbers
@@ -308,6 +313,14 @@ class AmountParsingTests(unittest.TestCase):
     def test_negative_cases(self):
         for text in self.NEGATIVE:
             self.assertIsNone(group_sync._parse_amount(text), repr(text))
+
+    def test_quota_label_matches_amount_label(self):
+        for text, expected in list(self.CASES.items()):
+            if '金额' in text:
+                quota = text.replace('金额', '额度')
+                self.assertEqual(group_sync._parse_amount(quota), expected, repr(quota))
+        self.assertEqual(group_sync._extra_remark_lines(CARD + '\n额度：5万内'), [])
+        self.assertEqual(group_sync._extra_remark_lines(CARD + '\n额度 5万内'), [])
 
 
 class AmountDisplayTests(CardCollectionTests):
@@ -420,7 +433,7 @@ class PendingContinuationTests(CardCollectionTests):
         await self.call(group_sync.start_collect_card, '排卡')
         await self.call(group_sync.collect_card_info, CARD)
         await self.call(group_sync.collect_card_info, None, photo=self.photo('PHP'))
-        self.assertIn('还缺少：金额', self.last())
+        self.assertIn('还缺少：额度', self.last())
         self.notices.clear()
 
     async def test_amount_after_expiry_resumes_and_creates_card(self):
@@ -518,7 +531,7 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
         await group_sync.view_card_archive(upd, self.ctx)
         detail = q.edit_message_text.call_args.args[0]
         for f in ('姓名：张三', '银行：工商银行', '卡号：6222021234567890123', '开户行：北京分行',
-                  '金额：10万内', '身份证：有'):
+                  '额度：10万内', '身份证：有'):
             self.assertIn(f, detail)
 
     async def test_archive_includes_legacy_card_without_photo(self):
@@ -637,10 +650,10 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
         upd, q = self.cb('yamcardsel:0')
         await group_sync.select_saved_identity(upd, self.ctx)
         summary = q.edit_message_text.call_args.args[0]
-        for f in ('姓\u3000名\u3000张三', '银\u3000行\u3000工商银行', '****0123', '金\u3000额\u300010万内'):
+        for f in ('姓\u3000名\u3000张三', '银\u3000行\u3000工商银行', '****0123', '额\u3000度\u300010万内'):
             self.assertIn(f, summary)
         btns = [b.text for b in q.edit_message_text.call_args.kwargs['reply_markup'].inline_keyboard[0]]
-        self.assertEqual(btns, ['✅ 确认排卡', '✏️ 修改金额'])
+        self.assertEqual(btns, ['✅ 确认排卡', '✏️ 修改额度'])
         upd, q = self.cb('yamcardok:0')
         await group_sync.confirm_saved_identity(upd, self.ctx)
         cards = self.card_notices()
@@ -656,7 +669,7 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
         await self.make_card(amount='金额 10万内')
         upd, q = self.cb('yamcardedit:0')
         await group_sync.edit_saved_amount(upd, self.ctx)
-        self.assertIn('请发送新的金额', q.edit_message_text.call_args.args[0])
+        self.assertIn('请发送新的额度', q.edit_message_text.call_args.args[0])
         p = await self.pending()
         self.assertEqual(p['data']['卡号'], '6222021234567890123')
         self.assertTrue(p['has_photo'])
@@ -1006,13 +1019,13 @@ class ClosedLoopTests(PhotoCardLayoutTests):
         upd, q = self.cb(f"yamcardamt:{card['id']}:{original_id}", card['notice'])
         await group_sync.edit_card_amount(upd, self.ctx)
         sent = [c.kwargs.get('text') for c in self.bot.send_message.call_args_list]
-        self.assertTrue(any(t and '发送新的金额（当前：5万内）' in t for t in sent), sent)
+        self.assertTrue(any(t and '发送新的额度（当前：5万内）' in t for t in sent), sent)
         self.bot.edit_message_caption = AsyncMock()
         self.bot.edit_message_text = AsyncMock()
         self.bot.edit_message_reply_markup = AsyncMock()
         self.notices.clear()
         await self.call(group_sync.collect_card_info, '10')
-        self.assertEqual(self.last(), '<b>已更新金额</b>\n10万内')
+        self.assertEqual(self.last(), '<b>已更新额度</b>\n10万内')
         self.bot.edit_message_caption.assert_not_called()
         self.bot.edit_message_reply_markup.assert_awaited_once()
         kw = self.bot.edit_message_reply_markup.call_args.kwargs
@@ -1647,7 +1660,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         original_id, card = await self._arranged_card()
         day_id = await self._show_day()
         sent = await self._start_edit(card, original_id, day_id)
-        self.assertTrue(any('发送新的备注金额' in s for s in sent), sent)
+        self.assertTrue(any('发送新的备注额度' in s for s in sent), sent)
         self.bot.edit_message_caption = AsyncMock()
         self.bot.edit_message_text = AsyncMock()
         self.bot.edit_message_reply_markup = AsyncMock()
@@ -1691,10 +1704,10 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
             prompt_id = (await group_sync._read(db, group_sync._day_note_key(900, -1, 100)) or {}).get('prompt_msg_id')
         # Ordinary chat that is not a reply to the prompt is ignored (no hijack).
         await self.call(group_sync.collect_card_info, '今晚见')
-        self.assertNotIn('金额格式不正确', self.last())
+        self.assertNotIn('额度格式不正确', self.last())
         for bad in ('暂停', '优先派单', '收到谢谢', '20000', '100000', '2-3万'):
             await self.call(group_sync.collect_card_info, bad, reply=NS(message_id=prompt_id))
-            self.assertEqual(self.last(), '<b>⚠️ 金额格式不正确</b>\n请直接输入数字（如 8）或「X万内」（如 5万内）。', bad)
+            self.assertEqual(self.last(), '<b>⚠️ 额度格式不正确</b>\n请直接输入数字（如 8）或「X万内」（如 5万内）。', bad)
             _, stored = await self.card_record()
             self.assertEqual(stored['data']['金额'], '5万内', bad)
         await self.call(group_sync.collect_card_info, '3万内')
@@ -1704,7 +1717,8 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
     def test_parse_remark_amount_unit(self):
         P = group_sync._parse_remark_amount
         for raw, want in (('5万内', '5万内'), ('10万内', '10万内'), ('3万内', '3万内'), ('2.5万内', '2.5万内'),
-                          ('5万', '5万内'), ('5', '5万内'), ('备注：5万内', '5万内')):
+                          ('5万', '5万内'), ('5', '5万内'), ('备注：5万内', '5万内'),
+                          ('金额：5万内', '5万内'), ('额度：5万内', '5万内'), ('额度 10万内', '10万内')):
             self.assertEqual(P(raw)[0], want, raw)
         for bad in ('20000', '100000', '2-3万', '优先派单', 'abc', ''):
             self.assertIsNone(P(bad)[0], bad)
@@ -1885,7 +1899,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         async with self.sessions() as db:
             prompt_id = (await group_sync._read(db, group_sync._day_note_key(900, -1, 100)) or {}).get('prompt_msg_id')
         await self.call(group_sync.collect_card_info, '20000', reply=NS(message_id=prompt_id))
-        self.assertEqual(self.last(), '<b>⚠️ 金额格式不正确</b>\n请直接输入数字（如 8）或「X万内」（如 5万内）。')
+        self.assertEqual(self.last(), '<b>⚠️ 额度格式不正确</b>\n请直接输入数字（如 8）或「X万内」（如 5万内）。')
         _, stored = await self.card_record()
         self.assertEqual(stored['data']['金额'], '5万内')
         self.bot.edit_message_reply_markup = AsyncMock()
@@ -2240,7 +2254,7 @@ class YamV3Tests(DailyCardInteractiveTests):
         await self.call(group_sync.collect_card_info, '开户行：建设银行深圳支行\n金额：20万内')
         self.assertIn('卡资料已更新', self.last())
         self.assertIn('银行：建设银行', self.last())
-        self.assertIn('金额：20万内', self.last())
+        self.assertIn('额度：20万内', self.last())
         arch = await self.archive()
         self.assertEqual(len(arch), 1, arch)  # old key tombstoned, no duplicate
         self.assertEqual(arch[0]['银行'], '建设银行')
@@ -3279,7 +3293,7 @@ class DayPanelAndPresetTests(UnifiedCardActionsTests):
         upd, q = self.cb(f"yamdayset:{pid}:{original_id}:other", day_id, media=False)
         await group_sync.day_amount_preset(upd, self.ctx)
         sent = [c.kwargs for c in self.bot.send_message.call_args_list]
-        self.assertTrue(any('新金额' in c.get('text', '')
+        self.assertTrue(any('新额度' in c.get('text', '')
                             for c in sent), sent)
         async with self.sessions() as db:
             edit = await group_sync._read(db, group_sync._day_note_key(900, -1, 100))

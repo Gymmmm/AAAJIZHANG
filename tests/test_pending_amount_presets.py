@@ -1,4 +1,4 @@
-"""还缺少：金额 prompt: preset amount buttons 3万内 / 5万内 / 10万内 / 其他 (isolated DB)."""
+"""还缺少：额度 prompt: preset amount buttons 3万内 / 5万内 / 10万内 / 其他 (isolated DB)."""
 import re
 import time
 import unittest
@@ -115,7 +115,7 @@ class PendingAmountPresetTests(_Setup):
         await self.call(group_sync.start_collect_card, '排卡')
         await self.call(group_sync.collect_card_info, CARD)
         await self.call(group_sync.collect_card_info, None, photo=self.photo())
-        self.assertIn('还缺少：金额', self.last())
+        self.assertIn('还缺少：额度', self.last())
         return self.notices[-1]
 
     async def test_only_amount_missing_shows_presets(self):
@@ -129,7 +129,7 @@ class PendingAmountPresetTests(_Setup):
     async def test_photo_and_amount_missing_shows_cancel_only(self):
         await self.call(group_sync.start_collect_card, '排卡')
         await self.call(group_sync.collect_card_info, CARD)
-        self.assertIn('还缺少：身份证照片、金额', self.last())
+        self.assertIn('还缺少：身份证照片、额度', self.last())
         self.assertEqual(self.labels(self.notices[-1][1]), [['取消']])
 
     async def test_click_preset_generates_card_and_blocks_double_click(self):
@@ -172,7 +172,7 @@ class PendingAmountPresetTests(_Setup):
                 self.assertFalse(pend.get('amount'))
                 self.assertGreaterEqual(pend['expires'], expires_before)
                 text = q.edit_message_text.call_args.args[0]
-                self.assertIn('请输入金额', text)
+                self.assertIn('请输入额度', text)
                 kb = q.edit_message_text.call_args.kwargs['reply_markup']
                 self.assertEqual(self.labels(kb), [['取消']])
                 await self.call(group_sync.collect_card_info, typed)
@@ -190,6 +190,20 @@ class PendingAmountPresetTests(_Setup):
         cleared = [c.kwargs.get('message_id') for c in self.bot.edit_message_reply_markup.call_args_list
                    if c.kwargs.get('reply_markup') is None]
         self.assertIn(prompt_id, cleared)
+
+    async def test_typed_quota_label_completes_and_stores_internal_amount_key(self):
+        for typed in ('额度：5万内', '额度 5万内', '金额：5万内'):
+            with self.subTest(typed=typed):
+                before = len(await self.cards())
+                await self.reach_missing_amount()
+                self.assertIn('额度可写「额度：xxx」', self.last())
+                await self.call(group_sync.collect_card_info, typed)
+                cards = await self.cards()
+                self.assertEqual(len(cards), before + 1, typed)
+                card = list(cards.values())[-1]
+                self.assertEqual(card['data']['金额'], '5万内', typed)
+                self.assertNotIn('额度', card['data'])
+                self.assertIsNone(await self.pending())
 
     async def test_expired_pending_is_rejected(self):
         await self.reach_missing_amount()
