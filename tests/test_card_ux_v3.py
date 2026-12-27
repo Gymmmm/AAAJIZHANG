@@ -317,13 +317,14 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         await group_sync.confirm_day_withdraw(u_w, self.ctx)
         b_notices = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '紧急撤卡' in m.get('text', '')]
         self.assertEqual(len(b_notices), 1)
-        self.assertIn('🚨 紧急撤卡（已派单，请立即停单确认）', b_notices[0]['text'])
-        ident = b_notices[0]['reply_markup'].inline_keyboard[0][0].callback_data.removeprefix('yampause:')
+        self.assertIn('🚨 紧急撤卡通知', b_notices[0]['text'])
+        self.assertIn('此卡已派单，请立即跟进停止', b_notices[0]['text'])
+        ident = b_notices[0]['reply_markup'].inline_keyboard[0][0].callback_data.split(':', 1)[1]
 
         # While 🛑 撤卡待确认, backend STRICTLY blocks ✅ 完结!
         u_blk, q_blk = make_query(self.bot, self.a_gid, 6001, f'yamdaydoneok:{self.pair_id}:771')
         await group_sync.confirm_day_complete(u_blk, self.ctx)
-        self.assertIn('撤卡待确认', q_blk.answers[-1][0])
+        self.assertEqual(q_blk.answers[-1][0], '撤卡确认中，暂不可手动完结')
 
         # [🔔 再催一次] sends a second B reminder and NEVER deletes the first!
         u_rem, q_rem = make_query(self.bot, self.a_gid, 6001, f'yamdayremind:{self.pair_id}:771')

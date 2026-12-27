@@ -26,8 +26,8 @@ ARRANGE_NOTICE_TEXT = '📢 排卡通知\n已同步卡信息，请等待派单'
 STATE_CHANGED_TOAST = '状态已变化，已为你刷新'
 
 # Legacy fallback templates when card metadata is absent
-WITHDRAW_SENT_TEXT = '已紧急通知 B 群'
-WITHDRAW_SENT_HTML = '<b>⛔️ 紧急撤卡通知已发送</b>\n等待 B 群确认，原消息未删除。'
+WITHDRAW_SENT_TEXT = '撤卡通知已发送，等待确认撤卡'
+WITHDRAW_SENT_HTML = '<b>⛔️ 紧急撤卡通知已发送</b>\n等待确认撤卡，原消息未删除。'
 WITHDRAW_NOTICE_HTML = '<b>⛔️ 紧急撤卡，请立即确认</b>'
 
 # ---------- Short bank names (max 4 chars for narrow mobile buttons) ----------
@@ -296,14 +296,23 @@ def card_status_button_label(
         data, withdrawn=withdrawn, completed=completed, dispatched=dispatched)
 
 
-def withdraw_notice_html(summary: str = '', *, dispatched: bool = False) -> str:
-    """Tier 1 (dispatched) or Tier 2 (arranged) B-group emergency withdrawal notice."""
-    title = (
-        '🚨 紧急撤卡（已派单，请立即停单确认）'
-        if dispatched
-        else '⛔️ 紧急撤卡，请立即确认'
-    )
+def withdraw_notice_html(summary: str = '', *, dispatched: bool = False, followed_up: bool = False) -> str:
+    """Tier 1 (dispatched, two-step) or Tier 2 (arranged, one-step) withdrawal notice."""
+    if dispatched and followed_up:
+        lines = ['🚨 等待撤卡结果', '确认已停止后，再点击下方按钮']
+    elif dispatched:
+        lines = ['🚨 紧急撤卡通知', '此卡已派单，请立即跟进停止']
+    else:
+        lines = ['⛔️ 紧急撤卡，请立即确认']
     summary = str(summary or '').strip()
     if summary:
-        return f'<b>{title}</b>\n{h(summary)}'
-    return f'<b>{title}</b>'
+        lines.append(h(summary))
+    return '<b>' + lines[0] + '</b>' + ''.join('\n' + x for x in lines[1:])
+
+
+def withdraw_done_html(summary: str = '') -> str:
+    """Withdrawal notice after confirmation (edited in place, never deleted)."""
+    summary = str(summary or '').strip()
+    if summary:
+        return f'<b>{WITHDRAWN_REMARK}</b>\n{h(summary)}'
+    return f'<b>{WITHDRAWN_REMARK}</b>'
