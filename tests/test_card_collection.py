@@ -629,7 +629,7 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
     async def test_paika_without_saved_identities_original_flow(self):
         await self.call(group_sync.start_collect_card, '排卡')
         text, kb = self.notices[-1]
-        self.assertIsNone(kb)
+        self.assertEqual([[(b.text, b.callback_data) for b in r] for r in kb.inline_keyboard], [[('取消', 'yamcardpickcancel')]])
         self.assertIn('请直接发送：', text)
 
     async def test_name_then_confirm_generates_card_with_last_amount(self):
