@@ -240,6 +240,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.new_card_entry, pattern=r'^yamcardnew$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_saved_identity, pattern=r'^yamcardok:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.edit_saved_amount, pattern=r'^yamcardedit:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.back_from_saved_amount, pattern=r'^yamcardamtback:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_pause, pattern=r'^yampause:[0-9a-f]{24}$'))
         application.add_handler(CallbackQueryHandler(group_sync.request_pause_button, pattern=r'^yampausereq:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_withdraw_card, pattern=r'^yamcardwdok:[0-9a-f]{24}:\d+$'))

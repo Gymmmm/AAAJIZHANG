@@ -2285,7 +2285,42 @@ async def edit_saved_amount(update, context):
     try:
         await query.edit_message_text(
             f'<b>修改金额</b>\n\n请发送新的金额{_h(hint)}，收到后立即生成卡片。\n30 分钟内有效。',
-            parse_mode=HTML)
+            parse_mode=HTML,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton('‹ 返回', callback_data=f'yamcardamtback:{index}'),
+                InlineKeyboardButton('取消', callback_data='yamcardpickcancel'),
+            ]]))
+    except TelegramError:
+        pass
+    await _safe_answer_query(query)
+
+
+async def back_from_saved_amount(update, context):
+    """[‹ 返回] on the 修改金额 prompt: back to that card's 请确认排卡信息 and drop the amount-waiting state."""
+    query = update.callback_query
+    if not query:
+        return
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await _safe_answer_query(query, '双群同步未开启，无法排卡。', show_alert=True)
+        index = _cb_index(query)
+        items = await _load_archive(db, bid, gid)
+        if index is None or index >= len(items):
+            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+        # Replace the saved-card amount-edit pending with the plain 排卡 entry session,
+        # so a number typed later cannot generate this saved card.
+        await _write(db, _key(bid, 'card_pending', gid, uid), {
+            'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+            'data': {}, 'has_photo': False, 'amount': None})
+        await db.commit()
+        text = _identity_summary_text(items[index])
+    try:
+        await query.edit_message_text(text, reply_markup=_confirm_keyboard(index), parse_mode=HTML)
     except TelegramError:
         pass
     await _safe_answer_query(query)
