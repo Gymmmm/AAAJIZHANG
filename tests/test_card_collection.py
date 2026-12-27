@@ -2252,7 +2252,7 @@ class YamV3Tests(DailyCardInteractiveTests):
         self.assertIn('已作废原卡', self.last())
         # Master card markup updated to [🚫 已作废] without editing 4-line body
         mk = self.bot.edit_message_reply_markup.call_args.kwargs['reply_markup']
-        self.assertEqual(mk.inline_keyboard[0][0].text, '🚫 已作废')
+        self.assertEqual(mk.inline_keyboard[0][0].text, '🚫 已作废 · 5万内')
         self.assertEqual(mk.inline_keyboard[0][0].callback_data, 'yamcardvoid')
         # Clicking 🚫 已作废 answers 该卡已作废
         upd, q = self.cb('yamcardvoid', card['notice'])

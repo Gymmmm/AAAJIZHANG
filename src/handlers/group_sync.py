@@ -43,6 +43,9 @@ from .card_ux import (
     archive_status_dot as _archive_status_dot,
     card_status_button_label as _card_status_button_label,
     card_status_button_row as _card_status_button_row,
+    card_status_toast as _card_status_toast,
+    CARD_STATUS_TOASTS as _CARD_STATUS_TOASTS,
+    CARD_STATUS_TOAST_FALLBACK as _CARD_STATUS_TOAST_FALLBACK,
     withdraw_notice_html as _withdraw_notice_html,
 )
 
@@ -880,7 +883,7 @@ def _remark_label(data, withdrawn=False, completed=False, dispatched=False) -> s
 
 
 def _status_remark_row(labels, left_callback, right_callback=None):
-    """Build one row: left status, optional right remark. Both buttons only toast."""
+    """Build one row with the single merged card-face button (status · remark). Clicking only toasts."""
     buttons = [InlineKeyboardButton(labels[0], callback_data=left_callback)]
     if len(labels) > 1:
         buttons.append(InlineKeyboardButton(labels[1], callback_data=right_callback or left_callback))
@@ -889,7 +892,7 @@ def _status_remark_row(labels, left_callback, right_callback=None):
 
 def _b_note_keyboard(pair_id, original_id, data, withdrawn=False, completed=False, dispatched=False,
                      pending_withdraw=False, voided=False):
-    '''Shared B-group card buttons: left status, right remark. Identical to the A master card.'''
+    '''Shared B-group card buttons: one merged status · remark button. Identical to the A master card.'''
     data = data or {}
     labels = _card_status_button_row(
         data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
@@ -963,7 +966,7 @@ def _card_keyboard(pair_id: str, msg_id: int, arranged: bool = False, amount=Non
                 InlineKeyboardButton('作废重录', callback_data=f'yamcardvoidprompt:{pair_id}:{msg_id}'),
             ],
         ])
-    # Arranged master card: left status, right remark, identical to the B copy.
+    # Arranged master card: one merged status · remark button, identical to the B copy.
     labels = _card_status_button_row(
         data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
         pending_withdraw=bool(data.get('pending_withdraw')),
@@ -1517,7 +1520,7 @@ def _identity_detail_text(item, *, online_status=None, private=False) -> str:
 
 
 async def _archive_online_status_map(db, bid, gid, items) -> dict:
-    """Map archive index -> active online status (🟢/🔵/🛑) for cards currently online in A group."""
+    """Map archive index -> active online status (⌛/🔵/🛑) for cards currently online in A group."""
     _, _, day_items = await _arranged_today(db, bid, gid)
     active = [x for x in day_items if not x.get('withdrawn') and not x.get('completed')]
     if not active:
@@ -1738,7 +1741,7 @@ ARRANGED_EDIT_BLOCKED_HTML = '<b>该卡在线中，请先完结或撤卡后再�
 
 
 async def _has_active_same_name_bank(db, bid, gid, item) -> bool:
-    """True if an online card (已排卡 / 已派单 / 撤卡待确认) with the same 姓名 + 银行
+    """True if an online card (排卡中 / 已派单 / 撤卡待确认) with the same 姓名 + 银行
     exists in the current 19:00 business-day window. Unlike _has_active_arranged_card,
     a shared 卡号 alone does not count: the duplicate guard is strictly 姓名 + 银行."""
     target = _name_bank_key(item or {})
@@ -2665,7 +2668,7 @@ async def arrange_card(update, context):
         if not card or card['notice'] != query.message.message_id:
             return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '已排卡')
+            return await _safe_answer_query(query, '排卡中')
         if card.get('voided'):
             return await _safe_answer_query(query, '该卡已作废', show_alert=True)
         if card.get('cancelled'):
@@ -2692,7 +2695,7 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
     try:
         # Show transient ⌛ 排卡中 (never ⏳) while syncing to B
         await _set_query_markup(query, InlineKeyboardMarkup([[
-            InlineKeyboardButton(ARRANGING_LABEL, callback_data='yamcardnoop')
+            InlineKeyboardButton(ARRANGING_LABEL, callback_data=f'yamcardnote:{pair_id}:{original_id}')
         ]]))
         note_text = _card_text(card['data'], arranged=True, b_group=True)
         note_markup = _b_note_keyboard(pair_id, original_id, card['data'])
@@ -2754,12 +2757,12 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
                     query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
             except Exception:
                 logger.exception('Arrange fallback markup failed (gid=%s original=%s)', gid, original_id)
-            return await _safe_answer_query(query, '已排卡')
+            return await _safe_answer_query(query, '排卡中')
         await _set_query_markup(
             query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
         await _send_arrange_notice(context.bot, gid, card.get('notice') or query.message.message_id)
         await _refresh_day_lists(context.bot, db, bid, gid)
-        await _safe_answer_query(query, '已排卡')
+        await _safe_answer_query(query, '排卡中')
     except Exception:
         logger.exception('Arrange failed unexpectedly (gid=%s original=%s b_sent=%s committed=%s)',
                          gid, original_id, b_sent, committed)
@@ -2773,7 +2776,7 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
         except Exception:
             pass
         try:
-            await _safe_answer_query(query, '已排卡' if b_sent else '排卡同步失败', show_alert=not b_sent)
+            await _safe_answer_query(query, '排卡中' if b_sent else '排卡同步失败', show_alert=not b_sent)
         except Exception:
             pass
 
@@ -2823,7 +2826,7 @@ async def cancel_card(update, context):
         if not card:
             return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '已排卡，不能取消排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡中，不能取消排卡。', show_alert=True)
         if not card.get('cancelled'):
             card['cancelled'] = True
             await _write(db, key, card)
@@ -2832,8 +2835,34 @@ async def cancel_card(update, context):
         await _safe_answer_query(query, '已取消排卡')
 
 
+async def _card_face_toast(db, bid, gid, pair, original_id) -> str:
+    """Status toast for a clicked card-face button (A master card or any B copy)."""
+    card = None
+    a_gid = None
+    if pair:
+        for cand in (gid, pair.get('peer')):
+            if cand is None:
+                continue
+            found = await _read(db, _key(bid, 'card', cand, original_id))
+            if isinstance(found, dict):
+                card, a_gid = found, cand
+                break
+    if not isinstance(card, dict):
+        return _CARD_STATUS_TOAST_FALLBACK
+    pending = False
+    if not card.get('voided') and not _is_withdrawn_state(card) and not _is_completed(card):
+        data = card.get('data') or {}
+        pending = bool(card.get('pending_withdraw') or data.get('pending_withdraw'))
+        if not pending:
+            try:
+                pending = await _card_withdraw_pending(db, bid, a_gid, pair['id'], original_id)
+            except Exception:
+                pending = False
+    return _card_status_toast(card, pending_withdraw=pending)
+
+
 async def show_card_note(update, context):
-    """📝 备注 button on the B-group synced card: show the amount summary."""
+    """Card-face button (merged status · remark, or legacy status/remark buttons): toast the status."""
     query = update.callback_query
     if not query or not query.data:
         return
@@ -2843,23 +2872,14 @@ async def show_card_note(update, context):
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '备注无效。', show_alert=True)
+        return await _safe_answer_query(query, _CARD_STATUS_TOAST_FALLBACK)
     gid, bid = update.effective_chat.id, context.bot.id
     async with asynccontextmanager(get_db)() as db:
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '关联已失效。', show_alert=True)
-        card = await _read(db, _key(bid, 'card', pair['peer'], original_id))
-        if not isinstance(card, dict):
-            card = await _read(db, _key(bid, 'card', gid, original_id))
-    data = (card or {}).get('data') or {}
-    if _is_withdrawn_state(card):
-        return await _safe_answer_query(query, WITHDRAWN_REMARK, show_alert=True)
-    if _is_completed(card):
-        return await _safe_answer_query(query, COMPLETED_REMARK, show_alert=True)
-    summary = _remark_label(data, dispatched=_is_dispatched(card))
-    await _safe_answer_query(query, summary[:200], show_alert=True)
-
+            return await _safe_answer_query(query, _CARD_STATUS_TOAST_FALLBACK)
+        toast = await _card_face_toast(db, bid, gid, pair, original_id)
+    await _safe_answer_query(query, toast, show_alert=False)
 
 
 def _amt_edit_key(bid, gid, uid):
@@ -2929,7 +2949,7 @@ async def _apply_amount_edit(db, context, msg, bid, gid, uid, edit_key, edit):
     if not isinstance(card, dict) or card.get('arranged') or card.get('record_only') or card.get('cancelled'):
         await _write(db, edit_key, None)
         await db.commit()
-        await msg.reply_text('<b>金额未修改</b>\n该卡片已排卡、已录入或不存在。', parse_mode=HTML)
+        await msg.reply_text('<b>金额未修改</b>\n该卡片排卡中、已录入或不存在。', parse_mode=HTML)
         return True
     data = dict(card.get('data') or {})
     data['金额'] = amount
@@ -2967,7 +2987,7 @@ async def edit_card_amount(update, context):
         if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
             return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '已排卡，不能修改金额。', show_alert=True)
+            return await _safe_answer_query(query, '排卡中，不能修改金额。', show_alert=True)
         if card.get('record_only'):
             return await _safe_answer_query(query, '已录入，不能修改金额。', show_alert=True)
         if card.get('voided'):
@@ -3012,7 +3032,7 @@ async def record_card_only(update, context):
         if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
             return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '已排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡中。', show_alert=True)
         if card.get('voided'):
             return await _safe_answer_query(query, '该卡已作废。', show_alert=True)
         data = dict(card.get('data') or {})
@@ -3428,7 +3448,7 @@ async def _refresh_all_card_buttons(bot, a_gid, b_gid, pair_id, original_id, car
 async def card_completed_noop(update, context):
     query = update.callback_query
     if query:
-        await _safe_answer_query(query, COMPLETED_REMARK)
+        await _safe_answer_query(query, _CARD_STATUS_TOASTS[STATUS_COMPLETED])
 
 
 def _resend_confirm_keyboard(pair_id, msg_id):
@@ -3713,7 +3733,7 @@ async def _arranged_today(db, bid, gid, now=None):
             active.append(item)
     # A newer record of the same card (姓名+银行) supersedes older ones. Once the latest
     # record is 🟣 已完结 / 🔴 已撤卡, older records that were never closed must NOT
-    # resurface as 🟢 已排卡 in the online list.
+    # resurface as ⌛ 排卡中 in the online list.
     latest_original = {}
     for item in sorted(active + finished_all, key=lambda x: (x.get('ts') or 0, x['original'])):
         key = _name_bank_key(item.get('data')) or f"#{item['original']}"
@@ -3737,7 +3757,7 @@ def _split_day_items(items):
 
 
 def _sort_active_items(items):
-    """Sort active cards: 🛑 撤卡待确认 -> 🟢 已排卡 -> 🔵 已派单; prioritized first, then arrange time."""
+    """Sort active cards: 🛑 撤卡待确认 -> ⌛ 排卡中 -> 🔵 已派单; prioritized first, then arrange time."""
     rank = {
         STATUS_WITHDRAW_PENDING: 0,
         STATUS_ARRANGED: 1,
@@ -3754,7 +3774,7 @@ def _sort_active_items(items):
 
 
 def _day_flat_items(items):
-    """All latest-round cards in one list: 🛑 -> 🟢 -> 🔵 -> 🟣 -> 🔴."""
+    """All latest-round cards in one list: 🛑 -> ⌛ -> 🔵 -> 🟣 -> 🔴."""
     rank = {
         STATUS_WITHDRAW_PENDING: 0,
         STATUS_ARRANGED: 1,
@@ -4599,7 +4619,7 @@ def _is_withdrawn(card) -> bool:
 async def card_withdrawn_noop(update, context):
     query = update.callback_query
     if query:
-        await _safe_answer_query(query, '该卡已撤卡')
+        await _safe_answer_query(query, _CARD_STATUS_TOASTS[STATUS_WITHDRAWN])
 
 
 async def master_priority_prompt(update, context):
@@ -5440,7 +5460,7 @@ async def _day_rearrange_send(query, context, db, gid, bid, pair, original_id, c
     await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'list')
     await db.commit()
     await _refresh_day_lists(context.bot, db, bid, gid)
-    await _safe_answer_query(query, '已排卡')
+    await _safe_answer_query(query, '排卡中')
 
 
 async def confirm_day_rearrange(update, context):
@@ -5469,7 +5489,7 @@ async def day_amount_cancel(update, context):
 async def card_voided_noop(update, context):
     query = update.callback_query
     if query:
-        await _safe_answer_query(query, '该卡已作废')
+        await _safe_answer_query(query, _CARD_STATUS_TOASTS[STATUS_VOIDED])
 
 
 async def correct_card(update, context):
@@ -5526,7 +5546,7 @@ async def correct_card(update, context):
         source_notice=notice_id, pending_correction=True, correction_uid=uid, notify_a=False)
     if not sent:
         return await msg.reply_text(status)
-    await msg.reply_text('<b>🛑 该卡已排卡</b>\n已向 B 群发送撤卡通知，等待 B 群确认撤卡后自动进入纠错重录。', parse_mode=HTML)
+    await msg.reply_text('<b>🛑 该卡排卡中</b>\n已向 B 群发送撤卡通知，等待 B 群确认撤卡后自动进入纠错重录。', parse_mode=HTML)
 
 
 async def collect_private_archive(update, context) -> bool:

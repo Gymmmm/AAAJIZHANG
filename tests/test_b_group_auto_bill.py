@@ -156,8 +156,8 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(float(last.exchange_rate), 8.5)
             card = await self.card(oid)
             self.assertTrue(card.get('completed'), text)
-            self.assertEqual(btn_texts(self.last_markup(A, oid)), [['🟣 已完结', '5万内']])
-            self.assertEqual(btn_texts(self.last_markup(B, b_mid)), [['🟣 已完结', '5万内']])
+            self.assertEqual(btn_texts(self.last_markup(A, oid)), [['🟣 已完结 · 5万内']])
+            self.assertEqual(btn_texts(self.last_markup(B, b_mid)), [['🟣 已完结 · 5万内']])
             a = self.a_texts()
             self.assertTrue(any('32000' in t and '查账通知' not in t and '派单通知' not in t for t in a), a)
             notices = [s for s in self.sent if s.get('chat_id') == A and '查账通知' in (s.get('text') or '')]

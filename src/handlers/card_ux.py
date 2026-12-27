@@ -5,7 +5,7 @@ import re
 HTML = 'HTML'
 
 # ---------- Business statuses ----------
-STATUS_ARRANGED = 'arranged'                  # 🟢 已排卡
+STATUS_ARRANGED = 'arranged'                  # ⌛ 排卡中
 STATUS_DISPATCHED = 'dispatched'              # 🔵 已派单
 STATUS_WITHDRAW_PENDING = 'withdraw_pending'  # 🛑 撤卡待确认
 STATUS_WITHDRAWN = 'withdrawn'                # 🔴 已撤卡
@@ -144,31 +144,31 @@ def card_status(card, *, pending_withdraw: bool = False) -> str:
 def status_badge(status: str) -> str:
     """Short status badge for 当日排卡 list rows and counts."""
     return {
-        STATUS_ARRANGED: '🟢已排卡',
+        STATUS_ARRANGED: '⌛排卡中',
         STATUS_DISPATCHED: '🔵已派单',
         STATUS_WITHDRAW_PENDING: '🛑撤卡待确认',
         STATUS_WITHDRAWN: '🔴已撤卡',
         STATUS_COMPLETED: '🟣已完结',
         STATUS_VOIDED: '🚫已作废',
-    }.get(status, '🟢已排卡')
+    }.get(status, '⌛排卡中')
 
 
 def status_title(status: str) -> str:
     """Full status label for operation panel header."""
     return {
-        STATUS_ARRANGED: '🟢 已排卡',
+        STATUS_ARRANGED: '⌛ 排卡中',
         STATUS_DISPATCHED: '🔵 已派单',
         STATUS_WITHDRAW_PENDING: '🛑 撤卡待确认',
         STATUS_WITHDRAWN: '🔴 已撤卡',
         STATUS_COMPLETED: '🟣 已完结',
         STATUS_VOIDED: '🚫 已作废',
-    }.get(status, '🟢 已排卡')
+    }.get(status, '⌛ 排卡中')
 
 
 def archive_status_dot(status: str) -> str:
     """Trailing status dot for online cards in 卡资料 list."""
     return {
-        STATUS_ARRANGED: '🟢',
+        STATUS_ARRANGED: '⌛',
         STATUS_DISPATCHED: '🔵',
         STATUS_WITHDRAW_PENDING: '🛑',
     }.get(status, '')
@@ -209,10 +209,43 @@ def card_status_left_label(
     elif dispatched or data.get('dispatched'):
         label = '🔵 已派单'
     else:
-        label = '🟢 已排卡'
+        label = '⌛ 排卡中'
     if data.get('优先') and not card_remark_button_label(data):
         return f'🌟 {label}'
     return label
+
+
+def card_merged_button_label(
+    data,
+    *,
+    withdrawn: bool = False,
+    completed: bool = False,
+    dispatched: bool = False,
+    pending_withdraw: bool = False,
+    voided: bool = False,
+) -> str:
+    """Single card-face button: status, plus remark/limit after ' · ' when present.
+
+    With remark:    '{状态} · {备注}'  (priority: '{状态} · 🌟{备注}')
+    Without remark: '{状态}'          (priority: '🌟 {状态}')
+    """
+    data = data or {}
+    status = card_status_left_label(
+        data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
+        pending_withdraw=pending_withdraw, voided=voided,
+    )
+    if status.startswith('🌟 '):
+        status = status[2:]
+    amount = str(data.get('金额') or '').strip()
+    note = str(data.get('备注') or '').strip()
+    extra = str(data.get('B备注') or '').strip()
+    remark = ' '.join(p for p in (amount, note, extra) if p)
+    if remark:
+        star = '🌟' if data.get('优先') else ''
+        return f'{status} · {star}{remark}'
+    if data.get('优先'):
+        return f'🌟 {status}'
+    return status
 
 
 def card_status_button_row(
@@ -224,15 +257,31 @@ def card_status_button_row(
     pending_withdraw: bool = False,
     voided: bool = False,
 ) -> list:
-    """One row: [status] [remark] when a remark/limit exists, otherwise [status] only."""
-    left = card_status_left_label(
+    """One row with ONE merged button: [status] or [status · remark]."""
+    return [card_merged_button_label(
         data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
         pending_withdraw=pending_withdraw, voided=voided,
-    )
-    remark = card_remark_button_label(data)
-    if remark:
-        return [left, remark]
-    return [left]
+    )]
+
+
+# Click toast for the card-face button. Never mentions groups or syncing.
+CARD_STATUS_TOASTS = {
+    STATUS_ARRANGED: '排卡中，等待派单',
+    STATUS_DISPATCHED: '已派单，等待回款',
+    STATUS_WITHDRAW_PENDING: '撤卡确认中，请稍候',
+    STATUS_WITHDRAWN: '该卡已撤卡，如需继续请重新排卡',
+    STATUS_COMPLETED: '该卡已完结，如需继续请重新排卡',
+    STATUS_VOIDED: '该卡已作废',
+}
+CARD_STATUS_TOAST_FALLBACK = '状态已更新'
+
+
+def card_status_toast(card, *, pending_withdraw: bool = False) -> str:
+    """Short status toast shown when the card-face button is clicked."""
+    if not isinstance(card, dict):
+        return CARD_STATUS_TOAST_FALLBACK
+    status = card_status(card, pending_withdraw=pending_withdraw)
+    return CARD_STATUS_TOASTS.get(status, CARD_STATUS_TOAST_FALLBACK)
 
 
 def card_status_button_label(

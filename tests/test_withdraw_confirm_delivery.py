@@ -100,8 +100,8 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         card = await self._card()
         self.assertTrue(card.get('withdrawn') or card['data'].get('withdrawn'))
         # A master card, B copy, B notice + reminder all show 🔴 已撤卡
-        self.assertEqual(self._markup_text(self.a_gid, 774), '🔴 已撤卡')  # seeded A master card id == oid
-        self.assertEqual(self._markup_text(self.b_gid, 827), '🔴 已撤卡')
+        self.assertEqual(self._markup_text(self.a_gid, 774), '🔴 已撤卡 · 10万内')  # seeded A master card id == oid
+        self.assertEqual(self._markup_text(self.b_gid, 827), '🔴 已撤卡 · 10万内')
         for mid in [notice_mid] + reminder_ids:
             self.assertEqual(self._markup_text(self.b_gid, mid), '🔴 已撤卡')
 
