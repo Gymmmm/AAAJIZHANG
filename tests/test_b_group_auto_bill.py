@@ -212,7 +212,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_closed_states_do_not_bill(self):
         cases = [dict(completed=True), dict(withdrawn=True), dict(pending=True), dict(voided=True)]
-        expect = ['该卡已结束', '该卡已结束', '该卡撤卡待确认，暂不入账', '该卡已作废']
+        expect = ['该卡已完结', '该卡已撤卡', '该卡撤卡待确认，暂不入账', '该卡已作废']
         for i, (kw, want) in enumerate(zip(cases, expect)):
             oid, b_mid = 771 + i, 901 + i
             await self.seed(oid=oid, b_mid=b_mid, **kw)
@@ -225,7 +225,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
         await self.send(B, '+32000', reply_to=910)
         await self.send(B, '+32000', reply_to=910)
         self.assertEqual(len(await self.deposits()), 1)
-        self.assertIn('该卡已结束', self.b_texts())
+        self.assertIn('该卡已完结', self.b_texts())
 
     # (d)
     async def test_standalone_plus_in_b_is_ignored(self):

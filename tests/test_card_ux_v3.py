@@ -219,7 +219,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
     async def test_draft_card_confirm_arrange_plain_receipt_and_void(self):
         await self._seed_card(oid=701, arranged=False)
         draft_kb = group_sync._card_keyboard(self.pair_id, 701, arranged=False, data={'金额': '5万内'})
-        self.assertEqual(btn_texts(draft_kb), [['💳 立即排卡'], ['📑 仅录入', '作废重录']])
+        self.assertEqual(btn_texts(draft_kb), [['💳 立即排卡'], ['📑 仅录入', '🗑 作废重录']])
 
         # Click [💳 立即排卡] -> in-place [✅ 确认排卡][❌ 取消] (no B群 wording)
         upd, q = make_query(self.bot, self.a_gid, 701, f'yamcardarrprompt:{self.pair_id}:701')
@@ -234,7 +234,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         receipts = [m for m in self.bot.sent if m['chat_id'] == self.a_gid and '排卡通知' in m.get('text', '')]
         self.assertEqual(len(receipts), 1)
         self.assertIsNone(receipts[0].get('parse_mode'))
-        self.assertEqual(receipts[0]['text'], '📢 排卡通知\n已同步卡信息，请等待派单')
+        self.assertEqual(receipts[0]['text'], '📢 排卡通知\n已发出卡信息，请等待派单')
 
         # Void draft card
         await self._seed_card(oid=702, arranged=False)
@@ -279,7 +279,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         before_sent = len(self.bot.sent)
         await mk_reply('湖北 30000', 8003, reply_to_id=902)
         self.assertEqual(len(self.bot.sent), before_sent)
-        self.assertIn('该卡已结束', replies)
+        self.assertIn('该卡已完结', replies)
 
     async def test_day_panel_complete_and_emergency_withdraw_idempotent(self):
         await self._seed_card(oid=771, name='张自尧', bank='湖北农村信用社', amount='5万内', b_mid=901, dispatched=True)
@@ -294,9 +294,8 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('🔵 已派单 · 5万内', p_text)
         self.assertNotIn('×', p_text)
         self.assertEqual(p_btns, [
-            ['🌟 优先', '✏️ 改额'],
-            ['🔁 重发', '🟣 完结'],
-            ['⛔️ 紧急撤卡'],
+            ['✏️ 改额', '🔁 重发'],
+            ['🟣 完结', '🚨 紧急撤卡'],
             ['‹ 返回', '收起'],
         ])
 

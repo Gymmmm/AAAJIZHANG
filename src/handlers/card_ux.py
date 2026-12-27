@@ -20,7 +20,7 @@ ARRANGING_LABEL = '⌛ 排卡中'
 PRIORITY_SUFFIX = ' 麻烦优先安排'
 
 # Tier 5 (plain text, not bold)
-ARRANGE_NOTICE_TEXT = '📢 排卡通知\n已同步卡信息，请等待派单'
+ARRANGE_NOTICE_TEXT = '📢 排卡通知\n已发出卡信息，请等待派单'
 
 # State-change guard toast (short plain text, no emoji/period)
 STATE_CHANGED_TOAST = '状态已变化，已为你刷新'

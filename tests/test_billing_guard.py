@@ -152,7 +152,7 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
             u = self.callback(B, data, 700)
             with patch.object(CallbackQuery, 'answer', new=AsyncMock()) as ans:
                 await self.dispatch(u)
-                ans.assert_not_awaited()
+                ans.assert_awaited_once()
             self.assertEqual(self.sent, [], data)
 
     async def test_b_group_sync_relay_and_withdraw_confirm_still_work(self):
@@ -199,11 +199,9 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         texts = [c.kwargs.get('text', '') for c in self.bot.send_message.call_args_list]
         self.assertTrue(any('派单通知' in t for t in texts), texts)
 
-        # A requests withdraw -> B gets notice; B confirms
+        # A requests withdraw via 当日排卡 -> B gets notice; B follows up then confirms
         self.bot.send_message.reset_mock()
-        u = self.callback(A, f"yamcardwdok:{card['id']}:{original_id}", original_id)
-        # trigger withdrawal through the request path used by the master card
-        upd_req = self.callback(A, f"yampausereq:{card['id']}:{original_id}", original_id)
+        upd_req = self.callback(A, f"yamdaywdok:{card['id']}:{original_id}", original_id)
         with patch.object(CallbackQuery, 'answer', new=AsyncMock()):
             await self.dispatch(upd_req)
         async with self.sessions() as db:

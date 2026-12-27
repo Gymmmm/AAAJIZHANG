@@ -38,12 +38,9 @@ async def answer_arranged_card(update: Update, context: ContextTypes.DEFAULT_TYP
 # ---------- B 群纯同步模式 / 关闭记账静默守卫 ----------
 import re as _re
 
-# B 群只放行 group_sync 的同步类命令（排卡 / 当日排卡 / 卡资料 / 纠错 在 B 群仍回复「仅限 A 群操作」）。
+# B 群仅放行绑定管理与群限制提示命令（彻底下线 同步 / 删卡，禁止 B 群发起 撤卡）。
 _B_ALLOWED_TEXT = tuple(_re.compile(p) for p in (
     r'^(?:绑定群组(?:\s+[A-Za-z0-9]+)?|同步状态|开启同步|关闭同步|解绑同步)$',
-    r'^同步$',
-    r'^删卡$',
-    r'^撤卡$',
     r'^排卡$',
     r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$',
     r'^(?:/当日排卡(?:@\w+)?|当日排卡)$',
@@ -123,6 +120,7 @@ async def group_feature_guard(update: Update, context: ContextTypes.DEFAULT_TYPE
     if chat.id == group_sync.CARD_B_GROUP_ID:
         if query is not None:
             # Card / withdraw-confirm callbacks never reach this guard (excluded by pattern).
+            await group_sync._safe_answer_query(query, '当前操作不可用', show_alert=False)
             raise ApplicationHandlerStop
         else:
             msg = update.effective_message
@@ -197,7 +195,7 @@ class AccountingBot:
         # Runs after B-group card-reply relay (group -5); blocks everything else in B.
         application.add_handler(MessageHandler(filters.ChatType.GROUPS, group_feature_guard), group=-3)
         application.add_handler(CallbackQueryHandler(
-            group_feature_guard, pattern=r'^(?!(?:yamcard|yamday|yampause))'), group=-3)
+            group_feature_guard, pattern=r'^(?!(?:yamcard|yamday|yampause|yamfollow|yamwdretry))'), group=-3)
         application.add_handler(MessageHandler(filters.ChatType.PRIVATE, basic.private_menu), group=-3)
         application.add_handler(MessageHandler(filters.Regex(r'^(昨日账单|今日账单|本月账单|上月账单|日报|月报)$'), billing.calendar_report))
         application.add_handler(MessageHandler(filters.Regex(r'^(开启结转|关闭结转)$'), billing.toggle_carry))
@@ -217,8 +215,7 @@ class AccountingBot:
         application.add_handler(MessageHandler(filters.Regex(r'^(入款样式|入款账单样式|入款账单样式配置)$'), deposit_style.show_style))
         # Independent cross-group coordination (does not require billing enabled).
         application.add_handler(MessageHandler(filters.Regex(r'^(?:绑定群组(?:\s+[A-Za-z0-9]+)?|同步状态|开启同步|关闭同步|解绑同步)$'), group_sync.manage_sync))
-        application.add_handler(MessageHandler(filters.Regex(r'^同步$'), group_sync.sync_message))
-        application.add_handler(MessageHandler(filters.Regex(r'^删卡$'), group_sync.sync_card_reply))
+        # Legacy 同步 / 删卡 commands permanently retired for strict cross-group isolation.
         application.add_handler(MessageHandler(filters.Regex(r'^撤卡$'), group_sync.request_pause))
         application.add_handler(MessageHandler(filters.Regex(r'^排卡$'), group_sync.start_collect_card))
         application.add_handler(MessageHandler(filters.Regex(r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料)$'), group_sync.show_card_archive))
@@ -244,9 +241,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.confirm_pause, pattern=r'^yampause:[0-9a-f]{24}$'))
         application.add_handler(CallbackQueryHandler(group_sync.follow_pause, pattern=r'^yamfollow:[0-9a-f]{24}$'))
         application.add_handler(CallbackQueryHandler(group_sync.retry_withdraw, pattern=r'^yamwdretry:[0-9a-f]{24}:\d+$'))
-        application.add_handler(CallbackQueryHandler(group_sync.request_pause_button, pattern=r'^yampausereq:[0-9a-f]{24}:\d+$'))
-        application.add_handler(CallbackQueryHandler(group_sync.confirm_withdraw_card, pattern=r'^yamcardwdok:[0-9a-f]{24}:\d+$'))
-        application.add_handler(CallbackQueryHandler(group_sync.cancel_withdraw_card, pattern=r'^yamcardwdno:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.deprecated_callback_noop, pattern=r'^(?:yampausereq|yamcardwdok|yamcardwdno):[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.edit_day_remark, pattern=r'^yamdaynote:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_priority, pattern=r'^yamdayprio:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_withdrawn_noop, pattern=r'^yamdaydown:[0-9a-f]{24}:\d+$'))
@@ -279,8 +274,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.confirm_day_complete, pattern=r'^yamdaydoneok:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_day_complete, pattern=r'^yamdaydoneno:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_remind_withdraw, pattern=r'^yamdayremind:[0-9a-f]{24}:\d+$'))
-        application.add_handler(CallbackQueryHandler(group_sync.day_finished_list, pattern=r'^yamdayfin:[0-9a-f]{24}:\d+$'))
-        application.add_handler(CallbackQueryHandler(group_sync.open_day_finished_card, pattern=r'^yamdayfincard:[0-9a-f]{24}:\d+$'))
+        application.add_handler(CallbackQueryHandler(group_sync.deprecated_callback_noop, pattern=r'^(?:yamdayfin|yamdayfincard):[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_rearrange_prompt, pattern=r'^yamdayrearr:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_day_rearrange, pattern=r'^yamdayrearrok:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_day_rearrange, pattern=r'^yamdayrearrno:[0-9a-f]{24}:\d+$'))
