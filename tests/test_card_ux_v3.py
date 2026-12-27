@@ -232,9 +232,8 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(btn_texts(q2.markup_edits[0]), [['⌛ 排卡中']])
         self.assertEqual(btn_texts(q2.markup_edits[-1]), [['⌛ 排卡中 · 5万内']])
         receipts = [m for m in self.bot.sent if m['chat_id'] == self.a_gid and '排卡通知' in m.get('text', '')]
-        self.assertEqual(len(receipts), 1)
-        self.assertIsNone(receipts[0].get('parse_mode'))
-        self.assertEqual(receipts[0]['text'], '📢 排卡通知\n已发出卡信息，请等待派单')
+        self.assertEqual(receipts, [])  # no extra 📢 排卡通知 message under the card
+        self.assertEqual(q2.answers[-1][0], '已排卡，等待派单')
 
         # Void draft card
         await self._seed_card(oid=702, arranged=False)
@@ -372,7 +371,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         # Confirm [📤 重新排卡] -> creates brand-new A master card + B copy while old stays closed
         u_ro, q_ro = make_query(self.bot, self.a_gid, 6100, f'yamdayrearrok:{self.pair_id}:780')
         await group_sync.confirm_day_rearrange(u_ro, self.ctx)
-        self.assertEqual(q_ro.answers[-1][0], '排卡中')
+        self.assertEqual(q_ro.answers[-1][0], '已排卡，等待派单')
         async with db_mod.AsyncSessionLocal() as db:
             old_card = await group_sync._read(db, group_sync._key(self.bot.id, 'card', self.a_gid, 780))
             self.assertTrue(old_card['completed'])
@@ -463,7 +462,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(btn_texts(q_ro.markup_edits[-1]), [['💳 立即排卡']])
         u_ar, q_ar = make_query(self.bot, self.a_gid, 821, f'yamcardarr:{self.pair_id}:821')
         await group_sync.arrange_card(u_ar, self.ctx)
-        self.assertEqual(q_ar.answers[-1][0], '排卡中')
+        self.assertEqual(q_ar.answers[-1][0], '已排卡，等待派单')
 
 
     async def test_completed_latest_card_does_not_resurrect_older_duplicate(self):

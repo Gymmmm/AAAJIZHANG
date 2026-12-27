@@ -83,7 +83,26 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         return self.notices[-1][0] if self.notices else ''
 
     def card_notices(self):
-        return [(t, k) for t, k in self.notices if t.startswith('姓名：')]
+        found = [(t, k) for t, k in self.notices if t.startswith('姓名：')]
+        # Cards completed from a 额度 prompt are sent standalone via bot.send_* (no reply quote).
+        for name in ('send_photo', 'send_document', 'send_message'):
+            mock = getattr(self.bot, name, None)
+            for c in getattr(mock, 'call_args_list', []) or []:
+                if c.kwargs.get('chat_id') != -1:
+                    continue
+                text = c.kwargs.get('caption') if name != 'send_message' else c.kwargs.get('text')
+                if text and text.startswith('姓名：'):
+                    markup = c.kwargs.get('reply_markup')
+                    mid = getattr(c, 'unused', None)
+                    if markup is None:
+                        # key_by_notice: markup is attached right after sending.
+                        for e in self.bot.edit_message_reply_markup.call_args_list:
+                            mk = e.kwargs.get('reply_markup')
+                            if mk is not None and e.kwargs.get('chat_id') == -1 and any(
+                                    '排卡中' in b.text for row in mk.inline_keyboard for b in row):
+                                markup = mk
+                    found.append((text, markup))
+        return found
 
     @staticmethod
     def photo(fid='PH1'):
@@ -103,7 +122,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         await self.call(group_sync.collect_card_info, CARD)
         await self.call(group_sync.collect_card_info, None, photo=self.photo())
         self.assertEqual(self.card_notices(), [])
-        self.assertIn('还缺少：额度', self.last())
+        self.assertEqual(self.last(), '请选择额度（或直接发数字）：')
         self.assertTrue(await self.pending())
 
     async def test_missing_card_info_prompts_and_no_card(self):
@@ -247,7 +266,7 @@ class CardCollectionTests(unittest.IsolatedAsyncioTestCase):
         await self.call(group_sync.start_collect_card, '排卡')
         await self.call(group_sync.collect_card_info, CARD)
         self.assertEqual(self.card_notices(), [])
-        self.assertIn('还缺少：额度', self.last())
+        self.assertEqual(self.last(), '请选择额度（或直接发数字）：')
 
     async def test_new_photo_updates_saved_file_id(self):
         await self._seed()
@@ -433,7 +452,7 @@ class PendingContinuationTests(CardCollectionTests):
         await self.call(group_sync.start_collect_card, '排卡')
         await self.call(group_sync.collect_card_info, CARD)
         await self.call(group_sync.collect_card_info, None, photo=self.photo('PHP'))
-        self.assertIn('还缺少：额度', self.last())
+        self.assertEqual(self.last(), '请选择额度（或直接发数字）：')
         self.notices.clear()
 
     async def test_amount_after_expiry_resumes_and_creates_card(self):
@@ -647,15 +666,11 @@ class ArchiveAndQuickSelectTests(CardCollectionTests):
 
     async def test_name_then_confirm_generates_card_with_last_amount(self):
         await self.make_card(amount='金额 10万内', photo='PHS')
+        # Clicking a saved card on the 排卡 picker arranges it directly; the picker stays open.
         upd, q = self.cb('yamcardsel:0')
         await group_sync.select_saved_identity(upd, self.ctx)
-        summary = q.edit_message_text.call_args.args[0]
-        for f in ('姓\u3000名\u3000张三', '银\u3000行\u3000工商银行', '****0123', '额\u3000度\u300010万内'):
-            self.assertIn(f, summary)
-        btns = [b.text for b in q.edit_message_text.call_args.kwargs['reply_markup'].inline_keyboard[0]]
-        self.assertEqual(btns, ['✅ 确认排卡', '✏️ 修改额度'])
-        upd, q = self.cb('yamcardok:0')
-        await group_sync.confirm_saved_identity(upd, self.ctx)
+        q.edit_message_text.assert_not_called()
+        self.assertEqual(q.answer.call_args.args[0], '已排卡，等待派单')
         cards = self.card_notices()
         self.assertEqual(len(cards), 1)
         self.assertEqual(len(cards[0][0].splitlines()), 4)
@@ -918,9 +933,14 @@ class LegacyBankExtractionTests(PhotoCardLayoutTests):
         await self.seed_legacy()
         upd, q = self.cb('yamcardsel:0', 700, media=False)
         await group_sync.select_saved_identity(upd, self.ctx)
-        summary = q.edit_message_text.call_args.args[0]
-        self.assertIn('银\u3000行\u3000湖北农村信用社', summary)
-        self.assertNotIn('银行：—', summary)
+        # Picker click arranges directly (no confirmation summary); card keeps the extracted bank.
+        texts = [t for t, _ in self.notices if t]
+        for c in self.bot.send_message.call_args_list:
+            texts.append(c.kwargs.get('text') or '')
+        if hasattr(self.bot, 'send_photo'):
+            for c in self.bot.send_photo.call_args_list:
+                texts.append(c.kwargs.get('caption') or '')
+        self.assertIn('银行：湖北农村信用社', '\n'.join(texts))
 
     async def test_card_archive_detail_shows_extracted_bank(self):
         await self.seed_legacy()
@@ -1167,7 +1187,7 @@ class BReplyRelayTests(ClosedLoopTests):
 
     def test_relay_extraction(self):
         R = group_sync._relay_text
-        self.assertIsNone(R('崔素芬 20000 现金 工商 山西 1946'))
+        self.assertEqual(R('崔素芬 20000 现金 工商 山西 1946'), '<b>🔔 派单通知</b>\n山西 20000')
         self.assertEqual(R('已派单 山西 20000'), '<b>🔔 派单通知</b>\n山西 20000')
         self.assertEqual(R('山西 20000'), '<b>🔔 派单通知</b>\n山西 20000')
         self.assertEqual(R('南京 2.5万'), '<b>🔔 派单通知</b>\n南京 2.5万')
@@ -2976,15 +2996,12 @@ class UnifiedCardActionsTests(DailyResendTests):
         upd, q = self.cb(f"yamcardarr:{card['id']}:{original_id}", card['notice'])
         await group_sync.arrange_card(upd, self.ctx)
         notices = self._arrange_notices()
-        self.assertEqual(len(notices), 1, self.bot.send_message.call_args_list)
-        self.assertEqual(notices[0]['chat_id'], -1)
-        self.assertEqual(notices[0]['reply_to_message_id'], card['notice'])
-        self.assertIn('排卡通知', notices[0]['text'])
+        self.assertEqual(len(notices), 0, self.bot.send_message.call_args_list)
+        self.assertEqual(q.answer.call_args.args[0], '已排卡，等待派单')
         # Mappings unchanged: A original -> B copy, B copy -> A original.
         _, card = await self.card_record()
         self.assertEqual((await self._mapping(-1, original_id))['message'], card['note'])
         self.assertEqual((await self._mapping(-2, card['note']))['message'], original_id)
-        self.assertIsNone(await self._mapping(-1, notices[0].get('message_id') or -999))
 
     async def test_arrange_from_archive_immediate_arrange_sends_notice(self):
         self.media_msg_setup()
@@ -3006,8 +3023,7 @@ class UnifiedCardActionsTests(DailyResendTests):
         # One confirmation arranges directly.
         self.assertTrue(new_card.get('arranged'))
         notices = self._arrange_notices()
-        self.assertEqual(len(notices), 1, self.bot.send_message.call_args_list)
-        self.assertEqual(notices[0]['reply_to_message_id'], new_card['notice'])
+        self.assertEqual(len(notices), 0, self.bot.send_message.call_args_list)
         _, new_card = await self.card_record()
         self.assertTrue(new_card.get('arranged'))
 

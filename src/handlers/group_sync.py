@@ -1342,13 +1342,51 @@ def _missing(pending: dict, photo_ok: bool):
 
 
 def _missing_text(missing) -> str:
-    return ('<b>还缺少：' + '、'.join(missing) + '</b>\n'
-            + '请继续发送补齐后再生成卡片。'
-            + ('\n额度可写「额度：xxx」或单独发送数字。' if '额度' in missing else '')
-            + '\n30 分钟内有效。')
+    missing = list(missing or [])
+    if missing == ['额度']:
+        # Preset buttons (3万内 / 5万内 / 10万内 / 其他 / 取消) sit under this one-line prompt.
+        return '请选择额度（或直接发数字）：'
+    return '<b>还缺少：' + '、'.join(missing) + '</b>\n请继续发送补齐后再生成卡片。'
 
 
-async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context=None):
+async def _send_standalone_card(bot, gid, file_id, media_type, text, markup):
+    """Send a generated card as an independent message (no reply quote to a temporary prompt)."""
+    if file_id:
+        try:
+            if media_type == 'document':
+                sent = await bot.send_document(chat_id=gid, document=file_id, caption=text, reply_markup=markup)
+            else:
+                sent = await bot.send_photo(chat_id=gid, photo=file_id, caption=text, reply_markup=markup)
+            if sent is not None:
+                return sent, ('document' if media_type == 'document' else 'photo')
+        except Exception as exc:
+            logger.warning('Standalone card photo send failed (%s: %s); falling back to plain text',
+                           type(exc).__name__, exc)
+    try:
+        return await bot.send_message(chat_id=gid, text=text, reply_markup=markup), None
+    except TelegramError:
+        return None, None
+
+
+async def _delete_missing_prompts(bot, gid, pending, extra_ids=()):
+    """Delete temporary 还缺少 / 请选择额度 prompts of this collection. Failures are ignored."""
+    ids = []
+    if isinstance(pending, dict):
+        ids.extend(i for i in (pending.get('missing_prompt_ids') or []) if isinstance(i, int))
+    for i in extra_ids or ():
+        if isinstance(i, int) and i not in ids:
+            ids.append(i)
+    for mid in ids:
+        try:
+            await bot.delete_message(chat_id=gid, message_id=mid)
+        except Exception:
+            pass
+    if isinstance(pending, dict):
+        pending.pop('missing_prompt_ids', None)
+
+
+async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context=None,
+                       standalone=False, prompt_ids=()):
     data = dict(pending.get('data') or {})
     data['金额'] = pending.get('amount') or ''
     if pending.get('photo_new'):
@@ -1359,26 +1397,33 @@ async def _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context
     keyboard = _card_keyboard(pair['id'], source_id, data=data)
     notice = None
     notice_media = None
-    if file_id:
-        try:
-            if media_type == 'document' and hasattr(msg, 'reply_document'):
-                notice = await msg.reply_document(document=file_id, caption=_card_text(data), reply_markup=keyboard)
-                notice_media = 'document'
-            elif hasattr(msg, 'reply_photo'):
-                notice = await msg.reply_photo(photo=file_id, caption=_card_text(data), reply_markup=keyboard)
-                notice_media = 'photo'
-        except Exception as exc:
-            notice = None
-            logger.warning('Card photo send failed in A group (%s: %s); falling back to plain text',
-                           type(exc).__name__, exc)
-    if notice is None:
-        try:
-            notice = await msg.reply_text(
-                _card_text(data),
-                reply_markup=keyboard,
-            )
-        except TelegramError:
+    if standalone and context is not None:
+        notice, notice_media = await _send_standalone_card(
+            context.bot, gid, file_id, media_type, _card_text(data), keyboard)
+        if notice is None:
             return False
+        await _delete_missing_prompts(context.bot, gid, pending, prompt_ids)
+    else:
+        if file_id:
+            try:
+                if media_type == 'document' and hasattr(msg, 'reply_document'):
+                    notice = await msg.reply_document(document=file_id, caption=_card_text(data), reply_markup=keyboard)
+                    notice_media = 'document'
+                elif hasattr(msg, 'reply_photo'):
+                    notice = await msg.reply_photo(photo=file_id, caption=_card_text(data), reply_markup=keyboard)
+                    notice_media = 'photo'
+            except Exception as exc:
+                notice = None
+                logger.warning('Card photo send failed in A group (%s: %s); falling back to plain text',
+                               type(exc).__name__, exc)
+        if notice is None:
+            try:
+                notice = await msg.reply_text(
+                    _card_text(data),
+                    reply_markup=keyboard,
+                )
+            except TelegramError:
+                return False
     await _write(db, _key(bid, 'card', gid, source_id), {
         'id': pair['id'], 'peer': pair['peer'], 'notice': notice.message_id,
         'data': data, 'arranged': False,
@@ -2278,14 +2323,23 @@ def _paika_pages(items) -> int:
     return max(1, (len(items) + PAIKA_PAGE_SIZE - 1) // PAIKA_PAGE_SIZE)
 
 
-def _saved_identity_keyboard(items, page=0):
-    """排卡 entry: 2-column saved cards (6 per page), optional pager, [➕ 录入新卡] [取消]."""
+def _saved_identity_keyboard(items, page=0, arranged_keys=None):
+    """排卡 entry: 2-column saved cards (6 per page), optional pager, [➕ 录入新卡] [取消]/[完成].
+
+    Cards already arranged in the current 19:00 business day are prefixed with ✅.
+    Once at least one card is arranged from this panel, [取消] becomes [完成].
+    """
     items = list(items or [])
+    arranged_keys = set(arranged_keys or ())
     pages = _paika_pages(items)
     page = min(max(int(page or 0), 0), pages - 1)
     lo = page * PAIKA_PAGE_SIZE
-    buttons = [InlineKeyboardButton(_paika_card_label(x), callback_data=f'yamcardsel:{i}')
-               for i, x in enumerate(items[lo:lo + PAIKA_PAGE_SIZE], lo)]
+    buttons = []
+    for i, x in enumerate(items[lo:lo + PAIKA_PAGE_SIZE], lo):
+        label = _paika_card_label(x)
+        if _picker_item_arranged(x, arranged_keys):
+            label = '✅ ' + label
+        buttons.append(InlineKeyboardButton(label, callback_data=f'yamcardsel:{i}'))
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     if pages > 1:
         rows.append([
@@ -2295,9 +2349,100 @@ def _saved_identity_keyboard(items, page=0):
         ])
     rows.append([
         InlineKeyboardButton('➕ 录入新卡', callback_data='yamcardnew'),
-        InlineKeyboardButton('取消', callback_data='yamcardpickcancel'),
+        InlineKeyboardButton('完成' if arranged_keys else '取消', callback_data='yamcardpickcancel'),
     ])
     return InlineKeyboardMarkup(rows)
+
+
+def _picker_item_arranged(item, arranged_keys) -> bool:
+    if not arranged_keys:
+        return False
+    nb = _name_bank_key(item)
+    ident = _identity_id(item)
+    digits = _digits((item or {}).get('卡号'))
+    return bool((nb and nb in arranged_keys) or (ident and ident in arranged_keys)
+                or (digits and ('#' + digits) in arranged_keys))
+
+
+async def _arranged_today_keys(db, bid, gid) -> set:
+    """Keys (姓名|银行, identity, #卡号) of cards still online in the current 19:00 business day."""
+    start, end = _business_window()
+    lo, hi = start.timestamp(), end.timestamp()
+    confirmed = set()
+    pauses = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
+    for row in pauses:
+        try:
+            req = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if isinstance(req, dict) and req.get('confirmed'):
+            if req.get('source') == gid:
+                confirmed.add(req.get('original'))
+            elif req.get('peer') == gid:
+                mapped = await _read(db, _key(bid, 'msg', req.get('source'), req.get('original')))
+                if isinstance(mapped, dict):
+                    confirmed.add(mapped.get('message'))
+    keys = set()
+    prefix = _key(bid, 'card', gid) + ':'
+    rows = (await db.scalars(select(SystemConfig).where(
+        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    for row in rows:
+        try:
+            card = json.loads(row.value) if row.value else None
+        except ValueError:
+            continue
+        if not isinstance(card, dict) or not card.get('arranged'):
+            continue
+        try:
+            original_id = int(row.key.rsplit(':', 1)[1])
+        except ValueError:
+            continue
+        if _is_withdrawn(card) or _is_completed(card) or original_id in confirmed or card.get('voided'):
+            continue
+        ts = card.get('arranged_at')
+        if not ts:
+            link = await db.scalar(select(SystemConfig).where(
+                SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+            ts = _db_utc_epoch(link.created_at) if link is not None else None
+        if not ts or not (lo <= ts < hi):
+            continue
+        cdata = card.get('data') or {}
+        nb = _name_bank_key(cdata)
+        if nb:
+            keys.add(nb)
+        ident = _identity_id(cdata)
+        if ident:
+            keys.add(ident)
+        digits = _digits(cdata.get('卡号'))
+        if digits:
+            keys.add('#' + digits)
+    return keys
+
+
+def _picker_panel_key(bid, gid, uid):
+    return _key(bid, 'paika_panel', gid, uid)
+
+
+async def _refresh_picker_panel(bot, db, bid, gid, uid, panel_id, page=0):
+    """Re-render the 排卡 picker in place (✅ marks + 完成). Never raises."""
+    if not panel_id:
+        return
+    items = await _load_archive(db, bid, gid)
+    if not items:
+        return
+    keys = await _arranged_today_keys(db, bid, gid)
+    try:
+        await bot.edit_message_reply_markup(
+            chat_id=gid, message_id=panel_id,
+            reply_markup=_saved_identity_keyboard(items, page, keys))
+    except Exception:
+        pass
+
+
+async def _remember_picker(db, bid, gid, uid, panel_id, page=0):
+    if isinstance(panel_id, int):
+        await _write(db, _picker_panel_key(bid, gid, uid), {'msg': panel_id, 'page': int(page or 0)})
 
 
 def _identity_summary_text(item) -> str:
@@ -2384,10 +2529,14 @@ async def paika_entry_page(update, context):
         except (ValueError, IndexError, AttributeError):
             page = 0
         items = await _load_archive(db, bid, gid)
+        keys = await _arranged_today_keys(db, bid, gid)
+        if query.message:
+            await _remember_picker(db, bid, gid, uid, query.message.message_id, page)
+            await db.commit()
     if not items:
         return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
     try:
-        await query.edit_message_reply_markup(reply_markup=_saved_identity_keyboard(items, page))
+        await query.edit_message_reply_markup(reply_markup=_saved_identity_keyboard(items, page, keys))
     except TelegramError:
         pass  # same page / unchanged markup: answer quietly
     await _safe_answer_query(query)
@@ -2411,7 +2560,21 @@ async def cancel_paika_entry(update, context):
             return
         gid, bid, uid = ids
         await _write(db, _key(bid, 'card_pending', gid, uid), None)
+        panel = await _read(db, _picker_panel_key(bid, gid, uid))
+        await _write(db, _picker_panel_key(bid, gid, uid), None)
+        keys = await _arranged_today_keys(db, bid, gid)
         await db.commit()
+    on_panel = bool(isinstance(panel, dict) and panel.get('msg') == query.message.message_id)
+    if on_panel and keys:
+        # [完成] after arranging from the picker: remove the panel cleanly.
+        try:
+            await context.bot.delete_message(chat_id=gid, message_id=query.message.message_id)
+        except Exception:
+            try:
+                await query.edit_message_text('已完成')
+            except TelegramError:
+                pass
+        return await _safe_answer_query(query, '已完成')
     try:
         await query.edit_message_text('已取消')
     except TelegramError:
@@ -2449,9 +2612,11 @@ async def back_to_paika_entry(update, context):
                 'data': {}, 'has_photo': False, 'amount': None})
             await db.commit()
     page = max(0, index) // PAIKA_PAGE_SIZE
+    async with asynccontextmanager(get_db)() as db:
+        keys = await _arranged_today_keys(db, bid, gid)
     try:
         await query.edit_message_text(PAIKA_ENTRY_TEXT,
-                                      reply_markup=_saved_identity_keyboard(items, page),
+                                      reply_markup=_saved_identity_keyboard(items, page, keys),
                                       parse_mode=HTML)
     except TelegramError:
         pass
@@ -2459,7 +2624,11 @@ async def back_to_paika_entry(update, context):
 
 
 async def select_saved_identity(update, context):
-    """Name button: show brief summary with 确认排卡 / 修改额度."""
+    """Saved-card button on the 排卡 picker: arrange it right away and keep the picker open.
+
+    The picker is refreshed in place: cards arranged in the current business day get a ✅
+    prefix and [取消] becomes [完成]. Clicking an already arranged card only shows a toast.
+    """
     query = update.callback_query
     if not query:
         return
@@ -2472,12 +2641,57 @@ async def select_saved_identity(update, context):
         items = await _load_archive(db, bid, gid)
         if index is None or index >= len(items):
             return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+        item = items[index]
+        panel_id = query.message.message_id if query.message else None
+        page = max(0, index) // PAIKA_PAGE_SIZE
+        await _remember_picker(db, bid, gid, uid, panel_id, page)
+        await db.commit()
+        if await _has_active_arranged_card(db, bid, gid, item) or await _has_active_same_name_bank(db, bid, gid, item):
+            await _refresh_picker_panel(context.bot, db, bid, gid, uid, panel_id, page)
+            return await _safe_answer_query(query, '该卡今日已在排卡中，无需重复排卡', show_alert=False)
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return await _safe_answer_query(query, '排卡功能未开启，无法排卡。', show_alert=True)
+        pending = await _identity_pending(db, bid, pair, item, item.get('金额') or None)
+        photo_ok = await _resolve_photo(db, bid, pending)
+        missing = _missing(pending, photo_ok)
+        if not missing:
+            nb_key = (gid, _name_bank_key(item) or f'msg:{panel_id}')
+            if nb_key in _REARRANGE_INFLIGHT:
+                return await _safe_answer_query(query, IN_FLIGHT_TEXT, show_alert=True)
+            _REARRANGE_INFLIGHT.add(nb_key)
+            try:
+                if await _has_active_same_name_bank(db, bid, gid, item):
+                    await _refresh_picker_panel(context.bot, db, bid, gid, uid, panel_id, page)
+                    return await _safe_answer_query(query, '该卡今日已在排卡中，无需重复排卡')
+                ok, toast = await _direct_arrange_card(
+                    db, query.message, bid, gid, uid, pair, pending, panel_id or query.message.message_id,
+                    context, standalone=True, key_by_notice=True)
+            finally:
+                _REARRANGE_INFLIGHT.discard(nb_key)
+            # Keep the picker: restore an empty collection session and refresh ✅ marks.
+            await _write(db, _key(bid, 'card_pending', gid, uid), {
+                'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+                'data': {}, 'has_photo': False, 'amount': None})
+            await db.commit()
+            await _refresh_picker_panel(context.bot, db, bid, gid, uid, panel_id, page)
+            return await _safe_answer_query(query, toast if ok else toast, show_alert=not ok)
+        # Incomplete saved card: ask for the missing parts in a separate prompt, keep the picker.
+        pending['picker_msg_id'] = panel_id
+        pending['picker_page'] = page
+        pending['_key'] = _key(bid, 'card_pending', gid, uid)
+        await _write(db, pending['_key'], pending)
+        await db.commit()
         try:
-            await query.edit_message_text(_identity_summary_text(items[index]),
-                                          reply_markup=_confirm_keyboard(index),
-                                          parse_mode=HTML)
+            sent = await context.bot.send_message(
+                chat_id=gid, text=_missing_text(missing), parse_mode=HTML,
+                reply_markup=_missing_keyboard(missing))
         except TelegramError:
-            pass
+            sent = None
+        _remember_missing_prompt(pending, sent)
+        pending.pop('_key', None)
+        await _write(db, _key(bid, 'card_pending', gid, uid), pending)
+        await db.commit()
         await _safe_answer_query(query)
 
 
@@ -2528,7 +2742,8 @@ async def new_card_entry(update, context):
     await _safe_answer_query(query)
 
 
-async def _direct_arrange_card(db, msg, bid, gid, uid, pair, pending, source_id, context):
+async def _direct_arrange_card(db, msg, bid, gid, uid, pair, pending, source_id, context,
+                               standalone=False, prompt_ids=(), key_by_notice=False):
     """One-step direct arrange for a confirmed saved card: issue immutable 4-line A card + B card."""
     data = dict(pending.get('data') or {})
     data['金额'] = pending.get('amount') or ''
@@ -2538,26 +2753,39 @@ async def _direct_arrange_card(db, msg, bid, gid, uid, pair, pending, source_id,
     pair_id = pair['id']
     file_id = pending.get('photo_file_id')
     media_type = pending.get('photo_type') or 'photo'
-    a_markup = _card_keyboard(pair_id, source_id, arranged=True, data=data)
+    # Picker clicks reuse the same panel message, so key the card by its own A message id.
+    a_markup = None if key_by_notice else _card_keyboard(pair_id, source_id, arranged=True, data=data)
     notice = None
     notice_media = None
-    if file_id:
-        try:
-            if media_type == 'document' and hasattr(msg, 'reply_document'):
-                notice = await msg.reply_document(document=file_id, caption=_card_text(data), reply_markup=a_markup)
-                notice_media = 'document'
-            elif hasattr(msg, 'reply_photo'):
-                notice = await msg.reply_photo(photo=file_id, caption=_card_text(data), reply_markup=a_markup)
-                notice_media = 'photo'
-        except Exception as exc:
-            notice = None
-            logger.warning('Direct arrange photo send failed in A (%s: %s); falling back to plain text',
-                           type(exc).__name__, exc)
-    if notice is None:
-        try:
-            notice = await msg.reply_text(_card_text(data), reply_markup=a_markup)
-        except TelegramError:
+    if standalone and context is not None:
+        notice, notice_media = await _send_standalone_card(
+            context.bot, gid, file_id, media_type, _card_text(data), a_markup)
+        if notice is None:
             return False, '排卡发送失败，请稍后重试'
+        await _delete_missing_prompts(context.bot, gid, pending, prompt_ids)
+    else:
+        if file_id:
+            try:
+                if media_type == 'document' and hasattr(msg, 'reply_document'):
+                    notice = await msg.reply_document(document=file_id, caption=_card_text(data), reply_markup=a_markup)
+                    notice_media = 'document'
+                elif hasattr(msg, 'reply_photo'):
+                    notice = await msg.reply_photo(photo=file_id, caption=_card_text(data), reply_markup=a_markup)
+                    notice_media = 'photo'
+            except Exception as exc:
+                notice = None
+                logger.warning('Direct arrange photo send failed in A (%s: %s); falling back to plain text',
+                               type(exc).__name__, exc)
+        if notice is None:
+            try:
+                notice = await msg.reply_text(_card_text(data), reply_markup=a_markup)
+            except TelegramError:
+                return False, '排卡发送失败，请稍后重试'
+
+    if key_by_notice:
+        source_id = notice.message_id
+        a_markup = _card_keyboard(pair_id, source_id, arranged=True, data=data)
+        await _set_markup_by_id(context.bot, gid, notice.message_id, a_markup)
 
     # Send immutable 4-line synced card to peer group
     note_text = _card_text(data, arranged=True, b_group=True)
@@ -2616,9 +2844,8 @@ async def _direct_arrange_card(db, msg, bid, gid, uid, pair, pending, source_id,
     await _write(db, pending_key, None)
     await db.commit()
     await _archive_card(db, bid, gid, data, pending)
-    await _send_arrange_notice(context.bot, gid, notice.message_id)
     await _refresh_day_lists(context.bot, db, bid, gid)
-    return True, '排卡中'
+    return True, '已排卡，等待派单'
 
 
 async def confirm_saved_identity(update, context):
@@ -2773,9 +3000,13 @@ async def start_collect_card(update, context):
                     'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                     'data': {}, 'has_photo': False, 'amount': None})
                 await db.commit()
-                return await msg.reply_text(
+                sent = await msg.reply_text(
                     PAIKA_ENTRY_TEXT,
-                    reply_markup=_saved_identity_keyboard(saved), parse_mode=HTML)
+                    reply_markup=_saved_identity_keyboard(
+                        saved, 0, await _arranged_today_keys(db, bid, gid)), parse_mode=HTML)
+                await _remember_picker(db, bid, gid, uid, getattr(sent, 'message_id', None), 0)
+                await db.commit()
+                return
         pending = {'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                    'data': {}, 'has_photo': False, 'amount': None}
         source_id = msg.message_id
@@ -2883,9 +3114,18 @@ async def collect_card_info(update, context):
             missing = _missing(pending, photo_ok)
             if not missing:
                 await _clear_missing_prompts(context.bot, gid, pending)
-                ok, err = await _direct_arrange_card(db, msg, bid, gid, uid, pair, pending, msg.message_id, context)
+                prompts = list(pending.get('missing_prompt_ids') or [])
+                if isinstance(pending.get('prompt_msg_id'), int):
+                    prompts.append(pending['prompt_msg_id'])
+                ok, err = await _direct_arrange_card(
+                    db, msg, bid, gid, uid, pair, pending, msg.message_id, context)
+                if ok and prompts:
+                    await _delete_missing_prompts(context.bot, gid, {'missing_prompt_ids': prompts})
                 if not ok:
                     await msg.reply_text(err)
+                elif pending.get('picker_msg_id'):
+                    await _refresh_picker_panel(context.bot, db, bid, gid, uid,
+                                                pending.get('picker_msg_id'), pending.get('picker_page') or 0)
                 return
             pending.pop('_key', None)
             pending.pop('saved_amount_only', None)
@@ -2906,7 +3146,21 @@ async def collect_card_info(update, context):
             pending.pop('_key', None)
             pending['_key'] = pending_key
             await _clear_missing_prompts(context.bot, gid, pending)
-            await _finish_card(db, msg, bid, gid, uid, pair, pending, msg.message_id, context)
+            if pending.get('picker_msg_id'):
+                # Completed a saved card picked from the 排卡 picker: arrange directly, keep picker.
+                ok, err = await _direct_arrange_card(
+                    db, msg, bid, gid, uid, pair, pending, msg.message_id, context,
+                    standalone=True, key_by_notice=True)
+                if not ok:
+                    await msg.reply_text(err)
+                await _refresh_picker_panel(context.bot, db, bid, gid, uid,
+                                            pending.get('picker_msg_id'), pending.get('picker_page') or 0)
+                return
+            had_prompt = bool(pending.get('missing_prompt_ids'))
+            prompts = list(pending.get('missing_prompt_ids') or [])
+            ok = await _finish_card(db, msg, bid, gid, uid, pair, pending, msg.message_id, context)
+            if ok and had_prompt:
+                await _delete_missing_prompts(context.bot, gid, {'missing_prompt_ids': prompts})
             return
         pending.pop('_key', None)
         await _clear_missing_prompts(context.bot, gid, pending)
@@ -2981,12 +3235,20 @@ async def pending_amount_preset(update, context):
                 await _set_query_markup(query, None)
                 if saved_only:
                     ok, err = await _direct_arrange_card(
-                        db, query.message, bid, gid, uid, pair, pending, query.message.message_id, context)
+                        db, query.message, bid, gid, uid, pair, pending, query.message.message_id, context,
+                        standalone=True, prompt_ids=(query.message.message_id,))
                     if not ok:
                         await query.message.reply_text(err)
-                    return await _safe_answer_query(query, '已排卡' if ok else None)
+                    elif pending.get('picker_msg_id'):
+                        await _refresh_picker_panel(context.bot, db, bid, gid, uid,
+                                                    pending.get('picker_msg_id'), pending.get('picker_page') or 0)
+                    return await _safe_answer_query(query, '已排卡，等待派单' if ok else None)
                 ok = await _finish_card(
-                    db, query.message, bid, gid, uid, pair, pending, query.message.message_id, context)
+                    db, query.message, bid, gid, uid, pair, pending, query.message.message_id, context,
+                    standalone=True, prompt_ids=(query.message.message_id,))
+                if ok and pending.get('picker_msg_id'):
+                    await _refresh_picker_panel(context.bot, db, bid, gid, uid,
+                                                pending.get('picker_msg_id'), pending.get('picker_page') or 0)
                 if not ok:
                     pending.pop('_key', None)
                     await _write(db, pending_key, pending)
@@ -3242,12 +3504,11 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
                     query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
             except Exception:
                 logger.exception('Arrange fallback markup failed (gid=%s original=%s)', gid, original_id)
-            return await _safe_answer_query(query, '排卡中')
+            return await _safe_answer_query(query, '已排卡，等待派单')
         await _set_query_markup(
             query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
-        await _send_arrange_notice(context.bot, gid, card.get('notice') or query.message.message_id)
         await _refresh_day_lists(context.bot, db, bid, gid)
-        await _safe_answer_query(query, '排卡中')
+        await _safe_answer_query(query, '已排卡，等待派单')
     except Exception:
         logger.exception('Arrange failed unexpectedly (gid=%s original=%s b_sent=%s committed=%s)',
                          gid, original_id, b_sent, committed)
@@ -3776,6 +4037,72 @@ def _extract_relay_amount(text: str):
     return None, None
 
 
+# Fixed-format B dispatch slip, e.g. `陈新文 20000 现金 吉林 工商 现金 1969`:
+# 姓名 + 金额 + 现金/转账 + 地区 + 银行简称 + (现金) + 尾号. Only these field kinds are allowed;
+# the relay to A still contains ONLY 地区 + 金额 (never the original text).
+_SLIP_METHOD_WORDS = ('现金', '转账', '现存', '汇款')
+_SLIP_BANK_WORDS = (
+    '工商银行', '农业银行', '建设银行', '中国银行', '交通银行', '邮政储蓄', '邮储银行', '招商银行',
+    '民生银行', '兴业银行', '浦发银行', '光大银行', '华夏银行', '平安银行', '中信银行', '广发银行',
+    '农村信用社', '信用社', '农商银行', '农商行', '农信社',
+    '工商', '工行', '农业', '农行', '建设', '建行', '中行', '交行', '邮储', '邮政', '招商', '招行',
+    '民生', '兴业', '浦发', '光大', '华夏', '平安', '中信', '广发', '农信', '农商', '农合',
+)
+_SLIP_TAIL_RE = re.compile(r'(?<!\d)\d{3,4}(?!\d)')
+_SLIP_NAME_RE = re.compile(r'^[\u4e00-\u9fff]{2,4}$')
+# Ordinary chat words that must never be mistaken for the 姓名 field.
+_SLIP_NOT_NAMES = {
+    '收到', '已收', '谢谢', '好的', '收到了', '知道', '知道了', '稍等', '等下', '等等', '可以', '不行',
+    '没有', '已经', '明天', '今天', '昨天', '下午', '上午', '晚上', '马上', '稍后', '麻烦', '帮忙',
+    '这个', '那个', '客户', '老板', '兄弟', '大哥', '你好', '您好', '请问', '不是', '是的', '对的',
+    '先不', '暂时', '稍后派', '晚点', '一会儿', '等会', '等等派',
+}
+_SLIP_SPLIT_RE = re.compile(r'[\s,，。.:：;；、/\\|+~（）()【】\[\]\-]+')
+
+
+def _structured_dispatch_slip(raw: str, span) -> bool:
+    """True if text is a fixed-format dispatch slip (name/amount/method/region/bank/tail only).
+
+    Requires a slip marker (现金/转账 or a 3-4 digit 尾号) so ordinary chat that merely
+    mentions an amount is not treated as a dispatch. Every remaining token must be a known
+    slip field; at most one 2-4 char 姓名 token is allowed.
+    """
+    raw = raw or ''
+    rest = raw[:span[0]] + ' ' + raw[span[1]:]
+    marker = False
+    tokens_out = []
+    banks = sorted(_SLIP_BANK_WORDS, key=len, reverse=True)
+    for tok in _SLIP_SPLIT_RE.split(rest):
+        if not tok:
+            continue
+        if tok in _SLIP_METHOD_WORDS:
+            marker = True
+            continue
+        if _SLIP_TAIL_RE.fullmatch(tok):
+            marker = True
+            continue
+        # region (吉林 / 吉林省 / 襄阳市)
+        m = _REGION_RE.fullmatch(tok)
+        if m and not (m.group(1) in _AMBIGUOUS_REGIONS and not m.group(2)):
+            continue
+        # bank: exact short/long bank word, optionally with 银行 suffix already in list
+        if tok in _SLIP_BANK_WORDS or any(tok == b for b in banks):
+            continue
+        if tok.endswith(_BANK_SUFFIXES) and len(tok) <= 12:
+            continue
+        if tok in ('元', '块'):
+            continue
+        tokens_out.append(tok)
+    if not marker:
+        return False
+    if not tokens_out:
+        return True
+    if len(tokens_out) == 1:
+        name = tokens_out[0]
+        return bool(_SLIP_NAME_RE.match(name)) and name not in _SLIP_NOT_NAMES
+    return False
+
+
 def _relay_amount(text: str):
     """Strict dispatch amount: reject negation/question/inquiry phrasing; require explicit dispatch
     keyword OR clean standalone amount / region+amount format."""
@@ -3796,7 +4123,7 @@ def _relay_amount(text: str):
         return ' '
     rem = _REGION_RE.sub(_strip_region, rem)
     rem = re.sub(r'[\s,，。.:：;；、/\-+~（）()【】\[\]元块]+', '', rem)
-    if rem:
+    if rem and not _structured_dispatch_slip(raw, span):
         return None
     return amount
 
@@ -6332,12 +6659,11 @@ async def _day_rearrange_send(query, context, db, gid, bid, pair, original_id, c
             await db.rollback()
         except Exception:
             pass
-    await _send_arrange_notice(context.bot, gid, new_oid)
     _, _, items = await _arranged_today(db, bid, gid)
     await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'list')
     await db.commit()
     await _refresh_day_lists(context.bot, db, bid, gid)
-    await _safe_answer_query(query, '排卡中')
+    await _safe_answer_query(query, '已排卡，等待派单')
 
 
 async def confirm_day_rearrange(update, context):

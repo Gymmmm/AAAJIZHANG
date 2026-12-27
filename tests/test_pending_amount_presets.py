@@ -84,7 +84,26 @@ class _Setup(unittest.IsolatedAsyncioTestCase):
         return self.notices[-1][0] if self.notices else ''
 
     def card_notices(self):
-        return [(t, k) for t, k in self.notices if t.startswith('姓名：')]
+        found = [(t, k) for t, k in self.notices if t.startswith('姓名：')]
+        # Cards completed from a 额度 prompt are sent standalone via bot.send_* (no reply quote).
+        for name in ('send_photo', 'send_document', 'send_message'):
+            mock = getattr(self.bot, name, None)
+            for c in getattr(mock, 'call_args_list', []) or []:
+                if c.kwargs.get('chat_id') != -1:
+                    continue
+                text = c.kwargs.get('caption') if name != 'send_message' else c.kwargs.get('text')
+                if text and text.startswith('姓名：'):
+                    markup = c.kwargs.get('reply_markup')
+                    mid = getattr(c, 'unused', None)
+                    if markup is None:
+                        # key_by_notice: markup is attached right after sending.
+                        for e in self.bot.edit_message_reply_markup.call_args_list:
+                            mk = e.kwargs.get('reply_markup')
+                            if mk is not None and e.kwargs.get('chat_id') == -1 and any(
+                                    '排卡中' in b.text for row in mk.inline_keyboard for b in row):
+                                markup = mk
+                    found.append((text, markup))
+        return found
 
     @staticmethod
     def photo(fid='PH1'):
@@ -115,7 +134,7 @@ class PendingAmountPresetTests(_Setup):
         await self.call(group_sync.start_collect_card, '排卡')
         await self.call(group_sync.collect_card_info, CARD)
         await self.call(group_sync.collect_card_info, None, photo=self.photo())
-        self.assertIn('还缺少：额度', self.last())
+        self.assertEqual(self.last(), '请选择额度（或直接发数字）：')
         return self.notices[-1]
 
     async def test_only_amount_missing_shows_presets(self):
@@ -196,7 +215,7 @@ class PendingAmountPresetTests(_Setup):
             with self.subTest(typed=typed):
                 before = len(await self.cards())
                 await self.reach_missing_amount()
-                self.assertIn('额度可写「额度：xxx」', self.last())
+                self.assertEqual(self.last(), '请选择额度（或直接发数字）：')
                 await self.call(group_sync.collect_card_info, typed)
                 cards = await self.cards()
                 self.assertEqual(len(cards), before + 1, typed)
