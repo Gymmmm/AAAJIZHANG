@@ -2061,6 +2061,42 @@ def _paika_cancel_keyboard():
     return InlineKeyboardMarkup([[InlineKeyboardButton('取消', callback_data='yamcardpickcancel')]])
 
 
+PENDING_AMOUNT_PRESETS = ('3', '5', '10')
+PENDING_AMOUNT_EXPIRED_TOAST = '收录已超时或已取消，请重新发送「排卡」'
+_PENDING_AMOUNT_INFLIGHT = set()  # pending keys whose preset amount is being applied
+
+
+def _missing_keyboard(missing):
+    """Buttons under a 还缺少 prompt: amount presets only when 金额 is the sole missing item."""
+    if list(missing or []) != ['金额']:
+        return _paika_cancel_keyboard()
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(f'{code}万内', callback_data=f'yampendamt:{code}')
+         for code in PENDING_AMOUNT_PRESETS],
+        [InlineKeyboardButton('其他', callback_data='yampendamt:other'),
+         InlineKeyboardButton('取消', callback_data='yamcardpickcancel')],
+    ])
+
+
+def _remember_missing_prompt(pending, sent):
+    mid = getattr(sent, 'message_id', None)
+    if not isinstance(pending, dict) or not isinstance(mid, int):
+        return
+    ids = [i for i in (pending.get('missing_prompt_ids') or []) if i != mid]
+    ids.append(mid)
+    pending['missing_prompt_ids'] = ids[-10:]
+
+
+async def _clear_missing_prompts(bot, gid, pending, keep=None):
+    """Remove buttons from earlier 还缺少 prompts of this collection (except `keep`)."""
+    if not isinstance(pending, dict):
+        return
+    for mid in list(pending.get('missing_prompt_ids') or []):
+        if keep is not None and mid == keep:
+            continue
+        await _set_markup_by_id(bot, gid, mid, None)
+
+
 async def cancel_archive_input(update, context):
     """[❌ 取消] on 卡资料 新增 / 修改 prompt: clear pending input and delete prompt."""
     query = update.callback_query
@@ -2631,11 +2667,12 @@ async def confirm_saved_identity(update, context):
             finally:
                 _REARRANGE_INFLIGHT.discard(nb_key)
             return
+        _remember_missing_prompt(pending, query.message)
         await _write(db, _key(bid, 'card_pending', gid, uid), pending)
         await db.commit()
         try:
             await query.edit_message_text(_missing_text(missing), parse_mode=HTML,
-                                          reply_markup=_paika_cancel_keyboard())
+                                          reply_markup=_missing_keyboard(missing))
         except TelegramError:
             pass
         await _safe_answer_query(query)
@@ -2751,11 +2788,12 @@ async def start_collect_card(update, context):
             if await _finish_card(db, msg, bid, gid, uid, pair, pending, source_id, context):
                 return
             return
+        sent = None
         await _write(db, _key(bid, 'card_pending', gid, uid), pending)
         await db.commit()
         if msg.reply_to_message:
-            await msg.reply_text(_missing_text(missing), parse_mode=HTML,
-                                 reply_markup=_paika_cancel_keyboard())
+            sent = await msg.reply_text(_missing_text(missing), parse_mode=HTML,
+                                        reply_markup=_missing_keyboard(missing))
         else:
             await msg.reply_text(
                 '<b>💳 排卡</b>\n\n'
@@ -2764,6 +2802,9 @@ async def start_collect_card(update, context):
                 '· 身份证照片\n'
                 '· 金额\n\n'
                 '30 分钟内有效', parse_mode=HTML, reply_markup=_paika_cancel_keyboard())
+        _remember_missing_prompt(pending, sent)
+        await _write(db, _key(bid, 'card_pending', gid, uid), pending)
+        await db.commit()
 
 
 async def collect_card_info(update, context):
@@ -2841,15 +2882,19 @@ async def collect_card_info(update, context):
             photo_ok = await _resolve_photo(db, bid, pending)
             missing = _missing(pending, photo_ok)
             if not missing:
+                await _clear_missing_prompts(context.bot, gid, pending)
                 ok, err = await _direct_arrange_card(db, msg, bid, gid, uid, pair, pending, msg.message_id, context)
                 if not ok:
                     await msg.reply_text(err)
                 return
             pending.pop('_key', None)
             pending.pop('saved_amount_only', None)
+            await _clear_missing_prompts(context.bot, gid, pending)
+            sent = await msg.reply_text(_missing_text(missing), parse_mode=HTML,
+                                        reply_markup=_missing_keyboard(missing))
+            _remember_missing_prompt(pending, sent)
             await _write(db, pending_key, pending)
             await db.commit()
-            await msg.reply_text(_missing_text(missing), parse_mode=HTML, reply_markup=_paika_cancel_keyboard())
             return
         if not _absorb(pending, msg):
             return  # unrelated message: leave it to the normal handlers
@@ -2860,14 +2905,108 @@ async def collect_card_info(update, context):
         if not missing:
             pending.pop('_key', None)
             pending['_key'] = pending_key
+            await _clear_missing_prompts(context.bot, gid, pending)
             await _finish_card(db, msg, bid, gid, uid, pair, pending, msg.message_id, context)
             return
         pending.pop('_key', None)
+        await _clear_missing_prompts(context.bot, gid, pending)
+        prefix = '已恢复之前超时的收录。\n\n' if expires < now else ''
+        sent = await msg.reply_text(prefix + _missing_text(missing), parse_mode=HTML,
+                                    reply_markup=_missing_keyboard(missing))
+        _remember_missing_prompt(pending, sent)
         await _write(db, pending_key, pending)
         await db.commit()
-        prefix = '已恢复之前超时的收录。\n\n' if expires < now else ''
-        await msg.reply_text(prefix + _missing_text(missing), parse_mode=HTML,
-                             reply_markup=_paika_cancel_keyboard())
+
+
+async def pending_amount_preset(update, context):
+    """[3万内]/[5万内]/[10万内]/[其他] on a 还缺少：金额 prompt of a pending 排卡 collection."""
+    query = update.callback_query
+    if not query or not query.message:
+        return
+    try:
+        code = (query.data or '').split(':')[1]
+    except IndexError:
+        code = ''
+    if code not in PENDING_AMOUNT_PRESETS and code != 'other':
+        return await _safe_answer_query(query, '金额无效。', show_alert=True)
+    async with asynccontextmanager(get_db)() as db:
+        ids = await _callback_guard(update, context, db)
+        if not ids:
+            return
+        gid, bid, uid = ids
+        own_key = _key(bid, 'card_pending', gid, uid)
+        pending_key, pending = own_key, await _read(db, own_key)
+        if not isinstance(pending, dict):
+            pending_key, pending = await _find_group_pending(db, bid, gid, exclude_key=own_key)
+        pair = await _active_pair(db, bid, gid)
+        now = time.time()
+        if (not isinstance(pending, dict) or pending.get('expires', 0) < now
+                or not pair or pair['id'] != pending.get('pair')):
+            await _set_query_markup(query, None)
+            return await _safe_answer_query(query, PENDING_AMOUNT_EXPIRED_TOAST, show_alert=True)
+        pending.setdefault('data', {})
+        if code == 'other':
+            pending['expires'] = now + CARD_PENDING_TTL
+            _remember_missing_prompt(pending, query.message)
+            await _write(db, pending_key, pending)
+            await db.commit()
+            text = '<b>请输入金额</b>（如 8万内、20万内 或直接发数字）\n30 分钟内有效。'
+            try:
+                await query.edit_message_text(text, parse_mode=HTML, reply_markup=_paika_cancel_keyboard())
+            except TelegramError:
+                pass
+            return await _safe_answer_query(query)
+        if pending_key in _PENDING_AMOUNT_INFLIGHT:
+            return await _safe_answer_query(query, '正在生成卡片，请勿重复点击。', show_alert=True)
+        _PENDING_AMOUNT_INFLIGHT.add(pending_key)
+        try:
+            amount = f'{code}万内'
+            saved_only = bool(pending.get('saved_amount_only'))
+            if saved_only and pending.get('owner_uid') not in (None, uid):
+                return await _safe_answer_query(query, '仅限发起修改金额的操作人。', show_alert=True)
+            if saved_only and await _has_active_same_name_bank(db, bid, gid, pending.get('data') or {}):
+                await _write(db, pending_key, None)
+                await db.commit()
+                await _clear_missing_prompts(context.bot, gid, pending)
+                await _set_query_markup(query, None)
+                await query.message.reply_text(DUPLICATE_ACTIVE_TEXT)
+                return await _safe_answer_query(query)
+            pending['amount'] = amount
+            pending['data']['金额'] = amount
+            pending['_key'] = pending_key
+            photo_ok = await _resolve_photo(db, bid, pending)
+            missing = _missing(pending, photo_ok)
+            if not missing:
+                await _clear_missing_prompts(context.bot, gid, pending)
+                await _set_query_markup(query, None)
+                if saved_only:
+                    ok, err = await _direct_arrange_card(
+                        db, query.message, bid, gid, uid, pair, pending, query.message.message_id, context)
+                    if not ok:
+                        await query.message.reply_text(err)
+                    return await _safe_answer_query(query, '已排卡' if ok else None)
+                ok = await _finish_card(
+                    db, query.message, bid, gid, uid, pair, pending, query.message.message_id, context)
+                if not ok:
+                    pending.pop('_key', None)
+                    await _write(db, pending_key, pending)
+                    await db.commit()
+                    return await _safe_answer_query(query, '卡片发送失败，请稍后重试。', show_alert=True)
+                return await _safe_answer_query(query, f'金额：{amount}')
+            # Still missing something else (e.g. photo removed meanwhile): keep collecting.
+            pending.pop('_key', None)
+            if saved_only:
+                pending.pop('saved_amount_only', None)
+            await _clear_missing_prompts(context.bot, gid, pending)
+            await _set_query_markup(query, None)
+            sent = await query.message.reply_text(_missing_text(missing), parse_mode=HTML,
+                                                  reply_markup=_missing_keyboard(missing))
+            _remember_missing_prompt(pending, sent)
+            await _write(db, pending_key, pending)
+            await db.commit()
+            return await _safe_answer_query(query, f'金额：{amount}')
+        finally:
+            _PENDING_AMOUNT_INFLIGHT.discard(pending_key)
 
 
 async def arrange_card_prompt(update, context):

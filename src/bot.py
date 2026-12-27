@@ -234,6 +234,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.back_to_paika_entry, pattern=r'^yamcardpickback:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.paika_entry_noop, pattern=r'^yamcardpicknoop$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_paika_entry, pattern=r'^yamcardpickcancel$'))
+        application.add_handler(CallbackQueryHandler(group_sync.pending_amount_preset, pattern=r'^yampendamt:(?:3|5|10|other)$'))
         application.add_handler(CallbackQueryHandler(group_sync.new_card_entry, pattern=r'^yamcardnew$'))
         application.add_handler(CallbackQueryHandler(group_sync.confirm_saved_identity, pattern=r'^yamcardok:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.edit_saved_amount, pattern=r'^yamcardedit:\d+$'))
