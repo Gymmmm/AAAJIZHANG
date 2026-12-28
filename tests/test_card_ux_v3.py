@@ -364,7 +364,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<b>当日排卡</b>', q_fin.edits[-1]['text'])
         self.assertNotIn('📁 已结束', q_fin.edits[-1]['text'])
         self.assertEqual(btn_texts(q_fin.edits[-1]['reply_markup']), [
-            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起'],
+            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起'],
         ])
 
         # Open closed card panel -> [📤 重新排卡]
@@ -429,9 +429,9 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x['data']['姓名'] for x in active], ['优先卡', '普通卡'])
         self.assertEqual(len(finished), 0)
         hdr = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('排卡中 2 · 已派单 0', hdr)
+        self.assertIn('排卡中 <b>2</b>　｜　已派单 <b>0</b>', hdr)
         self.assertNotIn('旧在线', hdr)
-        self.assertNotIn('\n已下卡\n', hdr)
+        self.assertNotIn('\n<b>已下卡</b>\n', hdr)
 
     async def test_amount_preset_and_plain_number_other_and_record_only_then_arrange(self):
         await self._seed_card(oid=820, name='测试卡', bank='中国建设银行', amount='5万内', b_mid=920, arranged=True)
@@ -490,7 +490,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(x['original'], x['status']) for x in active], [(774, 'arranged')])
         self.assertIn(770, [x['original'] for x in finished])
         header = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('排卡中 1 · 已派单 0', header)
+        self.assertIn('排卡中 <b>1</b>　｜　已派单 <b>0</b>', header)
         self.assertNotIn('张自尧', ''.join(group_sync._day_row_label(i, x) for i, x in enumerate(active, 1)))
 
     async def test_latest_dispatched_duplicate_shows_dispatched_only(self):
@@ -528,12 +528,12 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(x['original'], x['status']) for x in finished], [(770, 'completed')])
         kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
         self.assertEqual(btn_texts(kb), [
-            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起'],
+            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起'],
         ])
         body = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('⚪ 杨麒麟 · 工行 · 10万内', body)
-        self.assertIn('\n已下卡\n', body)
-        self.assertIn('🟣 张自尧 · 湖北农信 · 5万内', body)
+        self.assertIn('⚪  杨麒麟  ｜  工行  ｜  10万内', body)
+        self.assertIn('\n<b>已下卡</b>\n', body)
+        self.assertIn('🟣  张自尧  ｜  湖北农信  ｜  5万内', body)
         self.assertFalse(any('📁' in b.text for row in kb.inline_keyboard for b in row))
 
     def test_correct_command_removed_from_bot(self):

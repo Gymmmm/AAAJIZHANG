@@ -183,6 +183,7 @@ async def _ack_latest(db, context, a_chat_id) -> bool:
 
 async def handle_dispatch_ack_text(update, context):
     """A-side '1' (bare, or replying to a 派单通知) -> reply '1' under the B dispatch message. Never relays text."""
+    return  # Disabled: A-side '1' confirmation is no longer relayed to B.
     from telegram.ext import ApplicationHandlerStop
     msg = update.effective_message
     chat = update.effective_chat
@@ -208,7 +209,7 @@ async def handle_dispatch_ack_text(update, context):
 
 
 async def handle_message_reaction(update, context):
-    """Reactions: B-side ❤/👍/👌 on a synced card marks it received; A-side reaction on 派单通知 acks it."""
+    """Reactions: B-side ❤/👍/👌 on a synced card marks it received; A-side reactions do nothing."""
     mr = getattr(update, 'message_reaction', None)
     if mr is None or not mr.chat or mr.chat.type not in ('group', 'supergroup'):
         return
@@ -229,7 +230,8 @@ async def handle_message_reaction(update, context):
             a_gid, original_id, _card = found
             await _mark_card_received(context.bot, db, bid, a_gid, gid, pair['id'], original_id)
             return
-        await _ack_by_notice(db, context, gid, mid)
+        # A-side reaction on 派单通知 no longer echoes '1' to B (confirmation not needed).
+        return
 
 
 async def show_card_note(update, context):

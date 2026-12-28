@@ -81,8 +81,11 @@ def _day_window_label(start, end) -> str:
     return f'{start:%m-%d} {start:%H:%M} — {end:%m-%d} {end:%H:%M}'
 
 
+DAY_FIELD_SEP = '  ｜  '
+
+
 def _day_card_line(item) -> str:
-    """Format one card row in the V4 当日排卡 body."""
+    """Format one card row in the 当日排卡 body: 🟢  姓名  ｜  银行  ｜  额度."""
     data = item.get('data') or {}
     name = _h(str(data.get('姓名') or '未命名').strip() or '未命名')
     short_bank = _h(_short_bank_name(_card_bank(data)))
@@ -96,7 +99,7 @@ def _day_card_line(item) -> str:
             parts.append(short_bank)
         if amt:
             parts.append(amt)
-        return f'{icon} ' + ' · '.join(parts)
+        return f'{icon}  ' + DAY_FIELD_SEP.join(parts)
     if status == STATUS_DISPATCHED or item.get('dispatched'):
         icon = '🔵'
     else:
@@ -108,7 +111,7 @@ def _day_card_line(item) -> str:
         parts.append(f'★ {amt}' if amt else '★ 优先')
     elif amt:
         parts.append(amt)
-    line = f'{icon} ' + ' · '.join(parts)
+    line = f'{icon}  ' + DAY_FIELD_SEP.join(parts)
     if status == STATUS_WITHDRAW_PENDING or item.get('pending_withdraw'):
         line += '（拉停跟进中）' if item.get('withdraw_followed_up') else '（撤卡待确认）'
     return line
@@ -120,8 +123,11 @@ def _day_counts(items):
     return len(active) - n_dispatched, n_dispatched, len(finished)
 
 
+DAY_DIVIDER = '────────────────────'
+
+
 def _arranged_today_text(start, end, items, page=0) -> str:
-    """当日排卡 body (HTML): bold title, date window, counts, plain card sections (no blockquote)."""
+    """当日排卡 body (HTML): bold title, date window, full-width divider, bold counts, spaced sections."""
     if not items:
         return '<b>当日排卡</b>\n\n今日暂无排卡记录'
     if start is None or end is None:
@@ -130,7 +136,8 @@ def _arranged_today_text(start, end, items, page=0) -> str:
     lines = [
         '<b>当日排卡</b>',
         _day_window_label(start, end),
-        f'排卡中 {n_arranging} · 已派单 {n_dispatched} · 已下卡 {n_finished}',
+        DAY_DIVIDER,
+        f'排卡中 <b>{n_arranging}</b>　｜　已派单 <b>{n_dispatched}</b>　｜　已下卡 <b>{n_finished}</b>',
     ]
     flat = _day_flat_items(items)
     page = _clamp_page(page, flat)
@@ -139,11 +146,10 @@ def _arranged_today_text(start, end, items, page=0) -> str:
     page_active = [x for x in page_items if not x.get('withdrawn') and not x.get('completed')]
     page_finished = [x for x in page_items if x.get('withdrawn') or x.get('completed')]
     if page_active:
-        lines.append('')
+        lines += ['', '<b>排卡中</b>', '']
         lines.append('\n'.join(_day_card_line(x) for x in page_active))
     if page_finished:
-        lines.append('')
-        lines.append('已下卡')
+        lines += ['', '<b>已下卡</b>', '']
         lines.append('\n'.join(_day_card_line(x) for x in page_finished))
     return '\n'.join(lines)
 
@@ -224,7 +230,7 @@ def _day_list_keyboard(pair_id, items, page=0):
         buttons.append(InlineKeyboardButton('📌 撤卡请求', callback_data=f'yamdayact:{pair_id}:wd'))
     if _day_action_candidates(items, 'remind'):
         buttons.append(InlineKeyboardButton('🔔 撤卡进度', callback_data=f'yamdayact:{pair_id}:remind'))
-    buttons.append(InlineKeyboardButton('➕ 继续排卡', callback_data=f'yamdayact:{pair_id}:continue'))
+    buttons.append(InlineKeyboardButton('🆕 继续排卡', callback_data=f'yamdayact:{pair_id}:continue'))
     buttons.append(InlineKeyboardButton('收起', callback_data=f'yamdayclose:{pair_id}'))
     for i in range(0, len(buttons), 2):
         rows.append(buttons[i:i + 2])

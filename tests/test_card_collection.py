@@ -1424,8 +1424,8 @@ class ArrangedTodayTests(WithdrawRemarkTests):
         await self.call(group_sync.show_arranged_today, '当日排卡')
         self.assertEqual(len(self.notices), 1)
         text, kb = self.notices[0]
-        self.assertIn('排卡中 1 · 已派单 0', text)
-        self.assertIn('⚪ 张三 · 工行 · 5万内', text)
+        self.assertIn('排卡中 <b>1</b>　｜　已派单 <b>0</b>', text)
+        self.assertIn('⚪  张三  ｜  工行  ｜  5万内', text)
         self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['🌟 优先派单', '✏️ 修改额度'])
         self.assertTrue(kb.inline_keyboard[0][0].callback_data.startswith('yamdayact:'))
 
@@ -1438,9 +1438,9 @@ class ArrangedTodayTests(WithdrawRemarkTests):
         self.notices.clear()
         await self.call(group_sync.show_arranged_today, '当日排卡')
         text, kb = self.notices[-1]
-        self.assertIn('\n已下卡\n', text)
-        self.assertIn('🔴 张三 · 工行 · 5万内', text)
-        self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['➕ 继续排卡', '收起'])
+        self.assertIn('\n<b>已下卡</b>\n', text)
+        self.assertIn('🔴  张三  ｜  工行  ｜  5万内', text)
+        self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['🆕 继续排卡', '收起'])
 
     async def _b_request_and_a_confirm(self, card):
         self.bot.send_message.reset_mock()
@@ -1630,7 +1630,7 @@ class WithdrawConfirmPromptTests(BCardButtonFormatTests):
         _, stored = await self.card_record()
         self.assertTrue(stored['withdrawn'])
         await self.call(group_sync.show_arranged_today, '当日排卡')
-        self.assertIn('🔴 张三 · 工行 · 5万内', self.notices[-1][0])
+        self.assertIn('🔴  张三  ｜  工行  ｜  5万内', self.notices[-1][0])
 
     async def test_b_initiated_withdraw_still_confirms(self):
         original_id, card = await self._arranged_card()
@@ -1693,7 +1693,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         day = [c.kwargs for c in self.bot.edit_message_text.call_args_list
                if c.kwargs['chat_id'] == -1 and c.kwargs['message_id'] == day_id]
         self.assertTrue(day)
-        self.assertIn('⚪ 张三 · 工行 · 10万内', day[-1]['text'])
+        self.assertIn('⚪  张三  ｜  工行  ｜  10万内', day[-1]['text'])
         caps = [c.kwargs for c in self.bot.edit_message_reply_markup.call_args_list]
         a = [e for e in caps if e['chat_id'] == -1 and e['message_id'] == card['notice']]
         b = [e for e in caps if e['chat_id'] == -2 and e['message_id'] == card['note']]
@@ -1806,7 +1806,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         _, stored = await self.card_record()
         self.assertTrue(stored['withdrawn'])
         day = [c.kwargs for c in self.bot.edit_message_text.call_args_list if c.kwargs['message_id'] == day_id]
-        self.assertIn('🔴 张三 · 工行 · 5万内', day[-1]['text'])
+        self.assertIn('🔴  张三  ｜  工行  ｜  5万内', day[-1]['text'])
         caps = [c.kwargs for c in self.bot.edit_message_reply_markup.call_args_list]
         a = [e for e in caps if e['chat_id'] == -1 and e['message_id'] == card['notice']]
         b = [e for e in caps if e['chat_id'] == -2 and e['message_id'] == card['note']]
@@ -1836,10 +1836,10 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         self.notices.clear()
         await self.call(group_sync.show_arranged_today, '当日排卡')
         text, kb = self.notices[-1]
-        self.assertIn('\n已下卡\n', text)
-        self.assertIn('🔴 张三 · 工行 · 3万内', text)
+        self.assertIn('\n<b>已下卡</b>\n', text)
+        self.assertIn('🔴  张三  ｜  工行  ｜  3万内', text)
         btn = kb.inline_keyboard[0][0]
-        self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['➕ 继续排卡', '收起'])
+        self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['🆕 继续排卡', '收起'])
         self.assertTrue(btn.callback_data.startswith('yamday'))
         # Legacy withdrawn-row button still answers the toast.
         upd, q = self.cb(f'yamdaydown:{card["id"]}:{original_id}', day_id)
@@ -1874,8 +1874,8 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         self.assertNotIn(latest_id, [i['original'] for i in items])
         self.notices.clear()
         await self.call(group_sync.show_arranged_today, '当日排卡')
-        self.assertEqual(self.notices[-1][0].count('张三 · 工行'), 1)
-        self.assertEqual(self.notices[-1][0].count('李四 · 工行'), 1)
+        self.assertEqual(self.notices[-1][0].count('张三  ｜  工行'), 1)
+        self.assertEqual(self.notices[-1][0].count('李四  ｜  工行'), 1)
 
     async def test_day_list_pagination_five_per_page(self):
         for n in range(1, 7):
@@ -1885,7 +1885,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         text, kb = self.notices[-1]
         self.assertEqual(text.splitlines()[0], '<b>当日排卡</b>')
         self.assertEqual(text.splitlines()[1], '12-28 19:00 — 12-29 19:00')
-        self.assertIn('⚪ 客户1 · 工行 · 5万内', text)
+        self.assertIn('⚪  客户1  ｜  工行  ｜  5万内', text)
         self.assertNotIn('客户6', text)
         self.assertEqual([b.text for b in kb.inline_keyboard[0]], ['‹ 上页', '1/2', '下页 ›'])
         async with self.sessions() as db:
@@ -1898,8 +1898,8 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         kw = dict(c.kwargs)
         if c.args:
             kw['text'] = c.args[0]
-        self.assertIn('排卡中 6 · 已派单 0', kw['text'])
-        self.assertIn('⚪ 客户6 · 工行 · 5万内', kw['text'])
+        self.assertIn('排卡中 <b>6</b>　｜　已派单 <b>0</b>', kw['text'])
+        self.assertIn('⚪  客户6  ｜  工行  ｜  5万内', kw['text'])
         self.assertEqual([b.text for b in kw['reply_markup'].inline_keyboard[0]], ['‹ 上页', '2/2', '下页 ›'])
 
     async def test_edit_amount_prompts_use_force_reply(self):
@@ -2031,7 +2031,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         self.bot.edit_message_caption.assert_not_called()
         self.notices.clear()
         await self.call(group_sync.show_arranged_today, '当日排卡')
-        self.assertIn('🔴 张三 · 工行 · 5万内', self.notices[-1][0])
+        self.assertIn('🔴  张三  ｜  工行  ｜  5万内', self.notices[-1][0])
 
     async def test_master_withdraw_request_waits_for_b_confirmation(self):
         original_id, card = await self._arranged_card()
@@ -2108,7 +2108,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
             kw['text'] = c.args[0]
         self.assertTrue(kw['text'].startswith('<b>当日排卡</b>'))
         self.assertIn('（撤卡待确认）', kw['text'])
-        self.assertEqual([b.text for b in kw['reply_markup'].inline_keyboard[0]], ['🔔 撤卡进度', '➕ 继续排卡'])
+        self.assertEqual([b.text for b in kw['reply_markup'].inline_keyboard[0]], ['🔔 撤卡进度', '🆕 继续排卡'])
         await self._assert_still_active(card)
         self.bot.edit_message_reply_markup = AsyncMock()
         self.bot.edit_message_text = AsyncMock()
@@ -2325,7 +2325,7 @@ class YamV3Tests(DailyCardInteractiveTests):
         self.notices.clear()
         await self.call(group_sync.show_arranged_today, '当日排卡')
         self.assertNotIn('（撤卡待确认）', self.notices[-1][0])
-        self.assertIn('🔴 张三 · 工行 · 5万内', self.notices[-1][0])
+        self.assertIn('🔴  张三  ｜  工行  ｜  5万内', self.notices[-1][0])
 
 
 
@@ -2690,15 +2690,15 @@ class DailyListNameBankAmountTests(unittest.TestCase):
         ]
         text = group_sync._arranged_today_text(None, None, items)
         self.assertEqual(text.splitlines()[0], '<b>当日排卡</b>')
-        self.assertIn('⚪ 王五 · 农行 · ★ 优先', text)
-        self.assertIn('⚪ 张三 · 工行 · 5万内', text)
-        self.assertIn('⚪ 李四 · 建行 · 3万内（撤卡待确认）', text)
-        self.assertIn('\n已下卡\n', text)
-        self.assertIn('🔴 赵六 · 中行 · 8万内', text)
+        self.assertIn('⚪  王五  ｜  农行  ｜  ★ 优先', text)
+        self.assertIn('⚪  张三  ｜  工行  ｜  5万内', text)
+        self.assertIn('⚪  李四  ｜  建行  ｜  3万内（撤卡待确认）', text)
+        self.assertIn('\n<b>已下卡</b>\n', text)
+        self.assertIn('🔴  赵六  ｜  中行  ｜  8万内', text)
         kb = group_sync._day_list_keyboard('a' * 24, items)
         self.assertEqual([[b.text for b in r] for r in kb.inline_keyboard], [
             
-            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🔔 撤卡进度', '➕ 继续排卡'], ['收起'],
+            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🔔 撤卡进度', '🆕 继续排卡'], ['收起'],
         ])
         joined = text + ''.join(r[0].text for r in kb.inline_keyboard)
         for bad in ('卡号', '开户行', '6222'):
@@ -2776,7 +2776,7 @@ class ResendAndMultiCopyRelayTests(WithdrawRemarkTests):
         self.assertEqual(rows, [['⚪ 已排卡 · 5万内']])
         day_rows = [[b.text for b in row] for row in group_sync._day_list_keyboard(
             card['id'], [{'original': original_id, 'withdrawn': False, 'data': card['data']}], 0).inline_keyboard]
-        self.assertEqual(day_rows, [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起']])
+        self.assertEqual(day_rows, [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起']])
 
         upd, q = self.cb(f"yamcardresend:{card['id']}:{original_id}", card['notice'])
         await group_sync.resend_card_prompt(upd, self.ctx)
@@ -2921,7 +2921,7 @@ class DailyResendTests(ResendAndMultiCopyRelayTests):
         text, kb = await self._day_list()
         labels = [b.text for row in kb.inline_keyboard for b in row]
         self.assertNotIn('📩 重新发送', labels)
-        self.assertIn('🔴 张三 · 工行 · 5万内', text)
+        self.assertIn('🔴  张三  ｜  工行  ｜  5万内', text)
 
     async def test_daily_resend_confirm_cancel_and_mappings(self):
         original_id, card = await self._arranged_card()
@@ -3073,7 +3073,7 @@ class UnifiedCardActionsTests(DailyResendTests):
             await group_sync._write(db, group_sync._key(900, 'card', -1, original_id), stored)
             await db.commit()
         text, kb = await self._day_list()
-        self.assertEqual(self._rows(kb), [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起']])
+        self.assertEqual(self._rows(kb), [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起']])
         day_id = await self._day_id()
         pid = card['id']
 
@@ -3093,9 +3093,9 @@ class UnifiedCardActionsTests(DailyResendTests):
         self.assertEqual(b[-1]['reply_markup'].inline_keyboard[0][0].text, '⚪ 已排卡 · 🌟5万内 🎀1')
         restored_text = q.edit_message_text.call_args.kwargs.get('text') or q.edit_message_text.call_args.args[0]
         self.assertEqual(self._rows(q.edit_message_text.call_args.kwargs['reply_markup']),
-                         [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起']])
+                         [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起']])
         text, kb = await self._day_list()
-        self.assertEqual(self._rows(kb), [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起']])
+        self.assertEqual(self._rows(kb), [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起']])
 
         # 取消优先 -> prompt -> 取消 keeps priority
         upd, q = self.cb(f"yamdayunprio:{pid}:{original_id}", day_id, media=False)
@@ -3118,7 +3118,7 @@ class UnifiedCardActionsTests(DailyResendTests):
         self.assertEqual(b[-1]['reply_markup'].inline_keyboard[0][0].text, '⚪ 已排卡 · 5万内 🎀1')
         restored_text = q.edit_message_text.call_args.kwargs.get('text') or q.edit_message_text.call_args.args[0]
         self.assertEqual(self._rows(q.edit_message_text.call_args.kwargs['reply_markup']),
-                         [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起']])
+                         [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起']])
         _, stored = await self.card_record()
         self.assertFalse(stored['data'].get('优先'))
         self.assertEqual(stored['data'].get('备注'), '🎀1')
@@ -3225,11 +3225,11 @@ class DayPanelAndPresetTests(UnifiedCardActionsTests):
         text, kb = await self._day_list()
         self.assertEqual(self._rows(kb), [
             
-            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🔔 撤卡进度', '➕ 继续排卡'], ['收起'],
+            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🔔 撤卡进度', '🆕 继续排卡'], ['收起'],
         ])
-        self.assertIn('⚪ 李四 · 工行 · 3万内（撤卡待确认）', text)
-        self.assertIn('⚪ 张自尧 · 工行 · ★ 5万内', text)
-        self.assertIn('⚪ 杨麒麟 · 工行 · 10万内', text)
+        self.assertIn('⚪  李四  ｜  工行  ｜  3万内（撤卡待确认）', text)
+        self.assertIn('⚪  张自尧  ｜  工行  ｜  ★ 5万内', text)
+        self.assertIn('⚪  杨麒麟  ｜  工行  ｜  10万内', text)
         self.assertTrue(text.startswith('<b>当日排卡</b>'))
         day_id = await self._day_id()
 
@@ -3262,8 +3262,8 @@ class DayPanelAndPresetTests(UnifiedCardActionsTests):
         upd, q = self.cb(f'yamdayback:{pair_id}', day_id, media=False)
         await group_sync.back_day_list(upd, self.ctx)
         kw = self._kw(q)
-        self.assertIn('排卡中 6 · 已派单 0', kw['text'])
-        self.assertIn('⚪ 客户6 · 工行 · 5万内', kw['text'])
+        self.assertIn('排卡中 <b>6</b>　｜　已派单 <b>0</b>', kw['text'])
+        self.assertIn('⚪  客户6  ｜  工行  ｜  5万内', kw['text'])
 
         self.bot.delete_message = AsyncMock()
         upd, q = self.cb(f'yamdayclose:{pair_id}', day_id, media=False)
@@ -3417,7 +3417,7 @@ class DayPanelAndPresetTests(UnifiedCardActionsTests):
         await group_sync.confirm_day_withdraw(upd, self.ctx)
         kw = self._kw(q)
         self.assertTrue(kw['text'].startswith('<b>当日排卡</b>'))
-        self.assertEqual(self._rows(kw['reply_markup']), [['🔔 撤卡进度', '➕ 继续排卡'], ['收起']])
+        self.assertEqual(self._rows(kw['reply_markup']), [['🔔 撤卡进度', '🆕 继续排卡'], ['收起']])
         notices = [c.kwargs for c in self.bot.send_message.call_args_list
                    if c.kwargs.get('chat_id') == -2 and '撤卡通知' in str(c.kwargs.get('text', ''))]
         self.assertEqual(len(notices), 1, notices)
@@ -3446,7 +3446,7 @@ class DayPanelAndPresetTests(UnifiedCardActionsTests):
         upd, q = self.cb(f"yamdaypriook:{card['id']}:{original_id}", first, media=False)
         await group_sync.day_priority_confirm(upd, self.ctx)
         edits = {c.kwargs['message_id']: c.kwargs for c in self.bot.edit_message_text.call_args_list}
-        self.assertIn('⚪ 张三 · 工行 · ★ 5万内', edits[first]['text'])
+        self.assertIn('⚪  张三  ｜  工行  ｜  ★ 5万内', edits[first]['text'])
         self.assertEqual(edits[second]['text'], '<b>张三 · 工商银行</b>\n\n<blockquote>⌛ 排卡中 · 5万内 · 🌟优先</blockquote>')
         self.assertEqual(self._rows(edits[second]['reply_markup']),
                          [['🌟 取消优先', '✏️ 修改额度'], ['📩 重新发送', '✅ 完成下卡'], ['📌 撤卡请求', '返回']])

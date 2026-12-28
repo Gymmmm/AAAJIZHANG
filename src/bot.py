@@ -289,10 +289,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.card_withdrawn_noop, pattern=r'^yamcarddown$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_completed_noop, pattern=r'^yamcarddone$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_voided_noop, pattern=r'^yamcardvoid$'))
-        # A-side dispatch acknowledgement: bare '1' or '1' replying to a 派单通知.
-        application.add_handler(MessageHandler(
-            filters.ChatType.GROUPS & filters.Regex(r'^\s*1\s*$'),
-            group_sync.handle_dispatch_ack_text), group=-6)
+        # A-side dispatch acknowledgement ('1' back to B) is disabled: B gets the ✅ 已同步 receipt instead.
         application.add_handler(MessageReactionHandler(group_sync.handle_message_reaction))
         # Card info collection after 排卡
         application.add_handler(MessageHandler(

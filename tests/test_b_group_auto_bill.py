@@ -185,7 +185,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
         edits = [c for c in self.bot.edit_message_text.await_args_list if c.kwargs.get('message_id') == 4444]
         self.assertTrue(edits)
         # +amount does NOT auto-complete; card remains online in 当日排卡
-        self.assertIn('⚪ 张自尧', edits[-1].kwargs.get('text', ''))
+        self.assertIn('⚪  张自尧', edits[-1].kwargs.get('text', ''))
         self.assertNotIn('🟣', edits[-1].kwargs.get('text', ''))
 
     # (b)
@@ -272,7 +272,7 @@ class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
             return row[0] if row else None
 
     def feedback(self, reply_to):
-        return [s for s in self.sent if s.get('chat_id') == B and s.get('text') == '✅ 已通知派单'
+        return [s for s in self.sent if s.get('chat_id') == B and s.get('text') == '✅ 已同步\n\n地区：山西\n金额：23800'
                 and reply_target(s) == reply_to]
 
     async def test_dispatch_confirms_to_b_and_records_mapping(self):
@@ -300,7 +300,7 @@ class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
             await self.send(B, '山西 23800', reply_to=901, mid=6102)
         finally:
             self.bot.send_message.side_effect = None
-        self.assertFalse(any(s.get('text') == '✅ 已通知派单' for s in self.sent))
+        self.assertFalse(any(s.get('text') == '✅ 已同步\n\n地区：山西\n金额：23800' for s in self.sent))
         self.assertIsNone(await self.mapped_card(6102))
         self.assertFalse((await self.card()).get('dispatched'))
 

@@ -10,7 +10,7 @@ from .card_common import _active_pair, _group
 from .card_day import _card_withdraw_pending
 from .card_face import _b_note_ids, _refresh_all_card_buttons
 from .card_fields import _BANK_SUFFIXES
-from .card_messages import DISPATCH_NOTIFIED_TEXT, dispatch_notice
+from .card_messages import dispatch_notice, dispatch_synced_receipt
 from .card_panel import _refresh_day_lists
 from .card_state import (
     is_completed as _is_completed,
@@ -89,16 +89,24 @@ _CITIES = (
     # 常见县级市
     '义乌', '昆山', '江阴', '张家港', '常熟', '慈溪', '余姚', '晋江', '石狮', '宜兴', '丹阳', '诸暨',
 )
+# Common regional area names (not administrative divisions) used in dispatch locations.
+_REGIONAL_AREAS = (
+    '潮汕', '闽南', '粤东', '粤西', '珠三角', '苏南', '苏北', '皖南', '皖北', '浙南', '浙北', '胶东', '川西', '湘西', '赣南',
+)
+# Location-qualifier glue words allowed only alongside at least one recognized region.
+_LOCATION_GLUE_WORDS = ('归属地', '人在', '户籍', '定位', '现居', '老家', 'IP', '在', '人')
+_LOCATION_GLUE_RE = re.compile('|'.join(sorted(_LOCATION_GLUE_WORDS, key=len, reverse=True)), re.IGNORECASE)
 # Names that are also ordinary words; only accept them with an explicit 省/市 suffix.
 _AMBIGUOUS_REGIONS = {'朝阳', '黄山', '中山', '白银', '白山', '大同', '合作'}
 _REGION_SUFFIX = r'(?:省|市|壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区)?'
 _REGION_RE = re.compile(
-    '(' + '|'.join(sorted(set(_PROVINCES + _CITIES), key=len, reverse=True)) + ')('
+    '(' + '|'.join(sorted(set(_PROVINCES + _CITIES + _REGIONAL_AREAS), key=len, reverse=True)) + ')('
     + _REGION_SUFFIX + ')'
 )
 _REGION_BANK_AFTER = re.compile(r'^\s*(?:银行|信用社|农商|农信|商行|村镇)')
 _DISPATCH_BLOCK_RE = re.compile(
-    r'(?:先别|别派|不要|不派|没派|未派|暂不|停止|暂停|取消|撤卡|尾号|卡号|查询|问一下|能派|可以派|吗|\?|？)'
+    r'(?:先别|别派|不要|不派|没派|未派|暂不|停止|暂停|取消|撤卡|尾号|卡号|查询|问一下|能派|可以派|吗|\?|？'
+    r'|要不要|接不接|行不行|要不|接吗)'
 )
 _DISPATCH_EXPLICIT_RE = re.compile(
     r'(?:已派单|派单|已派|派了|派款|出单|放单|打款|转出|存|派)'
@@ -204,15 +212,19 @@ def _relay_amount(text: str):
         if name in _AMBIGUOUS_REGIONS and not suffix:
             return m.group(0)
         return ' '
-    rem = _REGION_RE.sub(_strip_region, rem)
+    stripped, n_regions = _REGION_RE.subn(_strip_region, rem)
+    rem = stripped
+    if n_regions:
+        # Pure location qualifiers (人在 / IP / 户籍 ...) are fine only next to a recognized region.
+        rem = _LOCATION_GLUE_RE.sub('', rem)
     rem = re.sub(r'[\s,，。.:：;；、/\-+~（）()【】\[\]元块]+', '', rem)
     if rem and not _structured_dispatch_slip(raw, span):
         return None
     return amount
 
 
-def _relay_region(text: str):
-    """First province/city name in text, normalized without trailing 省/市. None if absent."""
+def _first_relay_region(text: str):
+    """First province/city/area name in text, normalized without trailing 省/市. None if absent."""
     text = text or ''
     for m in _REGION_RE.finditer(text):
         name, suffix = m.group(1), m.group(2)
@@ -222,6 +234,59 @@ def _relay_region(text: str):
             continue  # e.g. 吉林银行, 北京银行
         return name
     return None
+
+
+def _location_phrase(text: str):
+    """Cleaned location phrase (amount removed, spaces collapsed, ip -> IP before a region) when the
+    text is only recognized regions + location glue words; else None."""
+    raw = (text or '').strip()
+    amount, span = _extract_relay_amount(raw)
+    if not amount:
+        return None
+    rest = raw[:span[0]] + ' ' + raw[span[1]:]
+    if _structured_dispatch_slip(raw, span):
+        return None
+    phrase = re.sub(r'\s+', ' ', rest).strip()
+    phrase = phrase.strip(',，。.:：;；、/\\|~（）()【】[]- ')
+    if not phrase:
+        return None
+    # Validate: only regions, glue words and separators.
+    check = phrase
+    n_regions = 0
+
+    def _strip_region(m):
+        nonlocal n_regions
+        name, suffix = m.group(1), m.group(2)
+        if name in _AMBIGUOUS_REGIONS and not suffix:
+            return m.group(0)
+        n_regions += 1
+        return ' '
+    check = _REGION_RE.sub(_strip_region, check)
+    if not n_regions:
+        return None
+    check = _LOCATION_GLUE_RE.sub('', check)
+    check = re.sub(r'[\s,，。.:：;；、/\-+~（）()【】\[\]元块]+', '', check)
+    if check:
+        return None
+    # Normalize 省/市 suffixes away, as the single-region display always did (襄阳市 -> 襄阳).
+    def _drop_suffix(m):
+        name, suffix = m.group(1), m.group(2)
+        if name in _AMBIGUOUS_REGIONS and not suffix:
+            return m.group(0)
+        return name
+    phrase = _REGION_RE.sub(_drop_suffix, phrase)
+    region_alt = '|'.join(sorted(set(_PROVINCES + _CITIES + _REGIONAL_AREAS), key=len, reverse=True))
+    phrase = re.sub(r'(?i)(?<![A-Za-z])ip(?=\s*(?:' + region_alt + '))', 'IP', phrase)
+    return phrase
+
+
+def _relay_region(text: str):
+    """Location shown as 地区：...: the cleaned multi-region / qualified location phrase when the
+    message is purely location + amount, otherwise the first recognized region (structured slips)."""
+    phrase = _location_phrase(text)
+    if phrase:
+        return phrase
+    return _first_relay_region(text)
 
 
 def _relay_text(text: str):
@@ -346,8 +411,8 @@ async def relay_b_card_reply(update, context):
             await _refresh_all_card_buttons(
                 context.bot, a_gid, gid, card.get('id') or pair['id'], original_id, card)
             await _refresh_day_lists(context.bot, db, bid, a_gid)
-        # Relay to the peer succeeded: confirm back to the dispatch sender.
+        # Relay to the peer succeeded: receipt back to the B dispatch sender (no A-side confirmation needed).
         try:
-            await msg.reply_text(DISPATCH_NOTIFIED_TEXT)
+            await msg.reply_text(dispatch_synced_receipt(_relay_region(text), _relay_amount(text)))
         except TelegramError:
             pass

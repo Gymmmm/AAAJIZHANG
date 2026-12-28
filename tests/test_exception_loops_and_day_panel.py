@@ -43,56 +43,41 @@ class AckSendFailureTests(ReactionAndAckLoopTests):
         finally:
             self.bot.send_message.side_effect = original
 
-    async def test_bare_one_send_failure_rolls_back_and_retry_succeeds(self):
+    async def test_bare_one_never_sends_ack(self):
         await self.seed()
         await self.do_dispatch(901, '广东 50000', 6001)
         await self._fail_once_then(lambda: self.send(A, '1'))
-        self.assertEqual(await self._acked(), 0)
         await self.send(A, '1')
-        self.assertEqual(len(self.b_ones()), 1, self.sent)
-        self.assertEqual(await self._acked(), 1)
+        self.assertEqual(self.b_ones(), [], self.sent)
+        self.assertEqual(await self._acked(), 0)
 
-    async def test_reply_one_send_failure_rolls_back_and_retry_succeeds(self):
+    async def test_reply_one_never_sends_ack(self):
         await self.seed()
         n1 = await self.do_dispatch(901, '广东 50000', 6001)
         await self._fail_once_then(lambda: self.send(A, '1', reply_to=n1))
-        self.assertEqual(await self._acked(), 0)
         await self.send(A, '1', reply_to=n1)
-        self.assertEqual(len(self.b_ones()), 1, self.sent)
-        self.assertEqual(await self._acked(), 1)
+        self.assertEqual(self.b_ones(), [], self.sent)
+        self.assertEqual(await self._acked(), 0)
 
-    async def test_reaction_ack_send_failure_rolls_back_and_retry_succeeds(self):
+    async def test_reaction_ack_never_sends_ack(self):
         await self.seed()
         n1 = await self.do_dispatch(901, '广东 50000', 6001)
         await self._fail_once_then(lambda: self.react(A, n1, ['❤']))
-        self.assertEqual(await self._acked(), 0)
         await self.react(A, n1, ['👍'])
-        self.assertEqual(len(self.b_ones()), 1, self.sent)
-        self.assertEqual(await self._acked(), 1)
+        self.assertEqual(self.b_ones(), [], self.sent)
+        self.assertEqual(await self._acked(), 0)
 
-    async def test_concurrent_claims_send_once(self):
+    async def test_concurrent_ones_send_nothing(self):
         await self.seed()
         await self.do_dispatch(901, '广东 50000', 6001)
-        original = self.bot.send_message.side_effect
-
-        async def slow(*a, **kw):
-            await asyncio.sleep(0.05)
-            res = original(*a, **kw)
-            if asyncio.iscoroutine(res):
-                res = await res
-            return res
-        self.bot.send_message.side_effect = slow
-        try:
-            self.sent.clear()
-            await asyncio.gather(
-                self.dispatch(self.message(A, '1')),
-                self.dispatch(self.message(A, '1')),
-                self.dispatch(self.message(A, '1')),
-            )
-        finally:
-            self.bot.send_message.side_effect = original
-        self.assertEqual(len(self.b_ones()), 1, self.sent)
-        self.assertEqual(await self._acked(), 1)
+        self.sent.clear()
+        await asyncio.gather(
+            self.dispatch(self.message(A, '1')),
+            self.dispatch(self.message(A, '1')),
+            self.dispatch(self.message(A, '1')),
+        )
+        self.assertEqual(self.b_ones(), [], self.sent)
+        self.assertEqual(await self._acked(), 0)
 
     async def test_claim_is_in_flight_state_two(self):
         await self.seed()
@@ -103,18 +88,20 @@ class AckSendFailureTests(ReactionAndAckLoopTests):
             self.assertFalse(await card_store.claim_dispatch(db, B, 6001))
             await db.rollback()
         self.assertEqual(await self._acked(), 2)
-        # fresh in-flight claim blocks a concurrent bare 1
         await self.send(A, '1')
         self.assertEqual(self.b_ones(), [])
         self.assertEqual(await self._acked(), 2)
 
-    async def test_stale_in_flight_claim_recovers(self):
+    async def test_stale_in_flight_claim_reset_by_store(self):
         await self.seed()
         await self.do_dispatch(901, '广东 50000', 6001)
         await self._set_acked(2, time.time() - 120)
+        async with self.sessions() as db:
+            await card_store.reset_stale_dispatch_acks(db)
+            await db.commit()
+        self.assertEqual(await self._acked(), 0)
         await self.send(A, '1')
-        self.assertEqual(len(self.b_ones()), 1, self.sent)
-        self.assertEqual(await self._acked(), 1)
+        self.assertEqual(self.b_ones(), [], self.sent)
 
     async def test_startup_releases_interrupted_claims(self):
         await self.seed()
@@ -123,8 +110,8 @@ class AckSendFailureTests(ReactionAndAckLoopTests):
         self.assertEqual(await group_sync.recover_dispatch_acks(), 1)
         self.assertEqual(await self._acked(), 0)
         await self.send(A, '1')
-        self.assertEqual(len(self.b_ones()), 1, self.sent)
-        self.assertEqual(await self._acked(), 1)
+        self.assertEqual(self.b_ones(), [], self.sent)
+        self.assertEqual(await self._acked(), 0)
 
 
 class ReceptionRefreshRetryTests(ReactionAndAckLoopTests):
@@ -197,16 +184,16 @@ class DayPanelOfficialStyleTests(ReactionAndAckLoopTests):
         text = m['text']
         self.assertTrue(text.startswith('<b>当日排卡</b>\n'), text)
         self.assertIn(' — ', text)
-        self.assertIn('排卡中 1 · 已派单 0 · 已下卡 0', text)
-        self.assertIn('⚪ 张自尧 · 湖北农信 · 5万内', text)
+        self.assertIn('排卡中 <b>1</b>　｜　已派单 <b>0</b>　｜　已下卡 <b>0</b>', text)
+        self.assertIn('⚪  张自尧  ｜  湖北农信  ｜  5万内', text)
         self.assertNotIn('📋', text)
         self.assertNotIn('⏳', text)
-        self.assertEqual(rows_of(m['reply_markup']), [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起']])
+        self.assertEqual(rows_of(m['reply_markup']), [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['🆕 继续排卡', '收起']])
 
     async def test_empty_panel(self):
         m = await self.day()
         self.assertEqual(m['text'], '<b>当日排卡</b>\n\n今日暂无排卡记录')
-        self.assertEqual(rows_of(m['reply_markup']), [['➕ 继续排卡', '收起']])
+        self.assertEqual(rows_of(m['reply_markup']), [['🆕 继续排卡', '收起']])
 
     async def test_manage_then_card_detail_then_back(self):
         await self.seed()
@@ -217,7 +204,7 @@ class DayPanelOfficialStyleTests(ReactionAndAckLoopTests):
         kw = self._ekw(q)
         self.assertEqual(kw['text'], '<b>管理卡片</b>\n\n请选择要操作的卡片：')
         rows = rows_of(kw['reply_markup'])
-        self.assertEqual(rows, [['⚪ 张自尧 · 湖北农信 · 5万内'], ['返回']])
+        self.assertEqual(rows, [['⚪  张自尧  ｜  湖北农信  ｜  5万内'], ['返回']])
         cb = kw['reply_markup'].inline_keyboard[0][0].callback_data
         self.assertEqual(cb, f'yamdaycard:{PAIR}:771')
         upd, q = self.cb(cb, A, day_id)

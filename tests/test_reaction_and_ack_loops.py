@@ -71,7 +71,10 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
         self.assertTrue(any(isinstance(h, MessageReactionHandler) for h in handlers))
         src = inspect.getsource(AccountingBot.run)
         self.assertIn('"message_reaction"', src)
-        self.assertEqual(self.app.handlers[-6][0].callback, group_sync.handle_dispatch_ack_text)
+        # A-side '1' acknowledgement is disabled: no handler relays '1' back to B.
+        from telegram.ext import MessageHandler
+        self.assertFalse(any(isinstance(h, MessageHandler) and h.callback is group_sync.handle_dispatch_ack_text
+                             for h in handlers))
 
     # ---------- reception ----------
     async def test_new_card_is_unreceived_and_a_click_does_not_receive(self):
@@ -151,14 +154,14 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
         async with self.sessions() as db:
             _, _, items = await group_sync._arranged_today(db, BOT, A)
         body = group_sync._arranged_today_text(*await self._window(items))
-        self.assertIn('⚪ 张自尧', body)
-        self.assertIn('排卡中 1', body)
+        self.assertIn('⚪  张自尧', body)
+        self.assertIn('排卡中 <b>1</b>', body)
         await self.react(B, 901, ['❤'])
         async with self.sessions() as db:
             _, _, items = await group_sync._arranged_today(db, BOT, A)
         body = group_sync._arranged_today_text(*await self._window(items))
-        self.assertIn('🟢 张自尧', body)
-        self.assertIn('排卡中 1', body)
+        self.assertIn('🟢  张自尧', body)
+        self.assertIn('排卡中 <b>1</b>', body)
 
     async def _window(self, items):
         async with self.sessions() as db:
@@ -166,7 +169,8 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
         return start, end, items
 
     # ---------- acknowledgement ----------
-    async def test_bare_one_acks_latest_dispatch_once(self):
+    # ---------- acknowledgement disabled (B gets the ✅ 已同步 receipt instead) ----------
+    async def test_bare_one_does_not_ack_dispatch(self):
         await self.seed()
         await self.do_dispatch(901, '广东 50000', 6001)
         rows = await self.dispatch_rows()
@@ -174,15 +178,9 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
         self.assertIsNotNone(rows[0][4])
         self.assertEqual(rows[0][5], 0)
         await self.send(A, '1')
-        ones = self.b_ones()
-        self.assertEqual(len(ones), 1, self.sent)
-        self.assertEqual(reply_target(ones[0]), 6001)
-        self.assertEqual((await self.dispatch_rows())[0][5], 1)
         await self.send(A, '1')
-        self.assertEqual(self.b_ones(), [])
-        # bare 1 in B never acks
-        await self.seed(oid=772, b_mid=902)
-        await self.do_dispatch(902, '吉林 20000', 6002)
+        self.assertEqual(self.b_ones(), [], self.sent)
+        self.assertEqual((await self.dispatch_rows())[0][5], 0)
         await self.send(B, '1')
         self.assertEqual(self.b_ones(), [])
 
@@ -191,36 +189,36 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
         await self.send(A, '1')
         self.assertEqual(self.sent, [])
 
-    async def test_reply_one_targets_specific_dispatch(self):
+    async def test_reply_one_does_not_ack_dispatch(self):
         await self.seed(oid=771, b_mid=901)
         await self.seed(oid=772, b_mid=902, name='李四')
         n1 = await self.do_dispatch(901, '广东 50000', 6001)
         n2 = await self.do_dispatch(902, '吉林 20000', 6002)
         self.assertNotEqual(n1, n2)
         await self.send(A, '1', reply_to=n1)
-        ones = self.b_ones()
-        self.assertEqual(len(ones), 1, self.sent)
-        self.assertEqual(reply_target(ones[0]), 6001)
-        # reply to an unrelated message does nothing
-        await self.send(A, '1', reply_to=771)
-        self.assertEqual(self.b_ones(), [])
-        # bare 1 now takes the remaining (latest) un-acked dispatch
+        await self.send(A, '1', reply_to=n2)
         await self.send(A, '1')
-        ones = self.b_ones()
-        self.assertEqual(len(ones), 1)
-        self.assertEqual(reply_target(ones[0]), 6002)
+        self.assertEqual(self.b_ones(), [], self.sent)
+        self.assertEqual([r[5] for r in await self.dispatch_rows()], [0, 0])
 
-    async def test_reaction_on_dispatch_notice_acks_once(self):
+    async def test_reaction_on_dispatch_notice_does_not_ack(self):
         await self.seed()
         n1 = await self.do_dispatch(901, '山西 23800', 6001)
-        await self.react(A, n1, ['❤️'])
-        ones = self.b_ones()
-        self.assertEqual(len(ones), 1, self.sent)
-        self.assertEqual(reply_target(ones[0]), 6001)
-        await self.react(A, n1, ['👍'])
-        self.assertEqual(self.b_ones(), [])
+        for emoji in ('❤️', '👍', '👌'):
+            await self.react(A, n1, [emoji])
+            self.assertEqual(self.b_ones(), [], self.sent)
         await self.send(A, '1', reply_to=n1)
         self.assertEqual(self.b_ones(), [])
+        self.assertEqual((await self.dispatch_rows())[0][5], 0)
+        # Card itself is untouched by the A-side reaction.
+        self.assertTrue((await self.card()).get('dispatched'))
+
+    async def test_dispatch_receipt_is_synced_with_region_and_amount(self):
+        await self.seed()
+        await self.do_dispatch(901, '山西 23800', 6001)
+        receipts = [s for s in self.sent if s.get('chat_id') == B]
+        self.assertEqual([s['text'] for s in receipts], ['✅ 已同步\n\n地区：山西\n金额：23800'])
+        self.assertEqual(reply_target(receipts[0]), 6001)
 
     async def test_closed_card_not_acked_by_bare_one(self):
         await self.seed()

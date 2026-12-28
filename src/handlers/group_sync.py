@@ -289,7 +289,7 @@ from .card_fields import (
 from .card_messages import (
     ADMIN_ONLY_TEXT,
     A_GROUP_ONLY_TEXT,
-    DISPATCH_NOTIFIED_TEXT,
+    DISPATCH_SYNCED_TEXT,
     DUPLICATE_ACTIVE_TEXT,
     IN_FLIGHT_TEXT,
     PAIKA_ENTRY_TEXT,

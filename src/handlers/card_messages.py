@@ -20,7 +20,7 @@ PAIKA_ENTRY_TEXT = (
 )
 RECEIVED_TOAST = '已标记接卡'
 ACK_REPLY_TEXT = '1'
-DISPATCH_NOTIFIED_TEXT = '✅ 已通知派单'
+DISPATCH_SYNCED_TEXT = '✅ 已同步'
 
 INVALID_CARD = '卡片无效'
 ARRANGE_DISABLED = '排卡功能未开启'
@@ -139,3 +139,15 @@ def check_notice(amount, fallback=None):
 
 def custom_amount_prompt(ident):
     return f'<b>✏️ 自定义额度</b>\n\n{ident}\n请回复本条输入新额度（如 8 或 8万内）'
+
+
+def dispatch_synced_receipt(region, amount):
+    """B-group receipt after a dispatch reply was relayed: ✅ 已同步 + 地区 / 金额 (plain text)."""
+    lines = []
+    if region:
+        lines.append(f'地区：{region}')
+    if amount:
+        lines.append(f'金额：{amount}')
+    if not lines:
+        return DISPATCH_SYNCED_TEXT
+    return DISPATCH_SYNCED_TEXT + chr(10) * 2 + chr(10).join(lines)
