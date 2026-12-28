@@ -298,9 +298,9 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('🔵 已派单 · 5万内', p_text)
         self.assertNotIn('×', p_text)
         self.assertEqual(p_btns, [
-            ['✏️ 改额', '🔁 重发'],
-            ['🟣 完结', '🚨 紧急撤卡'],
-            ['‹ 返回', '收起'],
+            ['修改额度', '重新发送'],
+            ['入金完成', '紧急撤卡'],
+            ['返回'],
         ])
 
         # Complete 杨麒麟 via ✅ 完结 -> A & B buttons become ✅ 已完结, NO extra A receipt
@@ -361,19 +361,16 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         # Open 📁 已结束 list
         u_fin, q_fin = make_query(self.bot, self.a_gid, 6100, f'yamdayfin:{self.pair_id}:0')
         await group_sync.day_finished_list(u_fin, self.ctx)
-        self.assertIn('📋 当日排卡', q_fin.edits[-1]['text'])
+        self.assertIn('<b>当日排卡</b>', q_fin.edits[-1]['text'])
         self.assertNotIn('📁 已结束', q_fin.edits[-1]['text'])
         self.assertEqual(btn_texts(q_fin.edits[-1]['reply_markup']), [
-            ['🌟 优先派单', '✏️ 修改额度'],
-            ['📩 重新发送', '📄 入金完成'],
-            ['📌 撤卡请求'],
-            ['🔄 重新排卡', '收起'],
+            ['管理卡片', '继续排卡', '收起'],
         ])
 
         # Open closed card panel -> [📤 重新排卡]
         u_fc, q_fc = make_query(self.bot, self.a_gid, 6100, f'yamdayfincard:{self.pair_id}:780')
         await group_sync.open_day_finished_card(u_fc, self.ctx)
-        self.assertEqual(btn_texts(q_fc.edits[-1]['reply_markup']), [['📤 重新排卡'], ['‹ 返回', '收起']])
+        self.assertEqual(btn_texts(q_fc.edits[-1]['reply_markup']), [['重新排卡', '返回']])
 
         # Confirm [📤 重新排卡] -> creates brand-new A master card + B copy while old stays closed
         u_ro, q_ro = make_query(self.bot, self.a_gid, 6100, f'yamdayrearrok:{self.pair_id}:780')
@@ -432,9 +429,9 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x['data']['姓名'] for x in active], ['优先卡', '普通卡'])
         self.assertEqual(len(finished), 0)
         hdr = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('⏳ 排卡中 2　🔵 已派单 0', hdr)
+        self.assertIn('· 排卡中 2 · 已派单 0', hdr)
         self.assertNotIn('旧在线', hdr)
-        self.assertNotIn('已结束', hdr)
+        self.assertNotIn('已结束\n<blockquote>', hdr)
 
     async def test_amount_preset_and_plain_number_other_and_record_only_then_arrange(self):
         await self._seed_card(oid=820, name='测试卡', bank='中国建设银行', amount='5万内', b_mid=920, arranged=True)
@@ -493,7 +490,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(x['original'], x['status']) for x in active], [(774, 'arranged')])
         self.assertIn(770, [x['original'] for x in finished])
         header = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('⏳ 排卡中 1　🔵 已派单 0', header)
+        self.assertIn('· 排卡中 1 · 已派单 0', header)
         self.assertNotIn('张自尧', ''.join(group_sync._day_row_label(i, x) for i, x in enumerate(active, 1)))
 
     async def test_latest_dispatched_duplicate_shows_dispatched_only(self):
@@ -531,14 +528,11 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(x['original'], x['status']) for x in finished], [(770, 'completed')])
         kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
         self.assertEqual(btn_texts(kb), [
-            ['🌟 优先派单', '✏️ 修改额度'],
-            ['📩 重新发送', '📄 入金完成'],
-            ['📌 撤卡请求'],
-            ['🔄 重新排卡', '收起'],
+            ['管理卡片', '继续排卡', '收起'],
         ])
         body = group_sync._arranged_today_text(start, end, items)
         self.assertIn('⚪ 杨麒麟 · 工行 · 10万内', body)
-        self.assertIn('已结束　1', body)
+        self.assertIn('已结束\n<blockquote>', body)
         self.assertIn('🟣 张自尧 · 湖北农信 · 5万内', body)
         self.assertFalse(any('📁' in b.text for row in kb.inline_keyboard for b in row))
 

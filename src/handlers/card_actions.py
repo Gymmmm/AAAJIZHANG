@@ -40,6 +40,7 @@ from .card_panel import (
     _day_from_panel,
     _day_item_from_card,
     _day_list_keyboard,
+    _day_manage_view,
     _day_lists_key,
     _day_panel_keyboard,
     _day_panel_text,
@@ -611,6 +612,10 @@ async def day_action_pick(update, context):
         _, pair_id, action = query.data.split(':')
     except (ValueError, AttributeError):
         return await _safe_answer_query(query, messages.INVALID_ACTION, show_alert=True)
+    if action == 'continue':
+        return await _day_continue_arrange(update, context)
+    if action == 'manage':
+        return await _day_manage(update, context)
     if action not in _DAY_ACTION_META:
         return await _safe_answer_query(query, messages.INVALID_ACTION, show_alert=True)
     async with asynccontextmanager(get_db)() as db:
@@ -632,6 +637,64 @@ async def day_action_pick(update, context):
             await query.edit_message_text(text, reply_markup=markup, parse_mode=HTML)
         except TelegramError:
             pass
+    await _safe_answer_query(query)
+
+
+async def _day_manage(update, context):
+    """[管理卡片]: show today's cards to pick one for its operation panel."""
+    query = update.callback_query
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_pair_guard(update, context, db)
+        if not got:
+            return
+        gid, bid, pair = got
+        _, _, items = await _arranged_today(db, bid, gid)
+        mid = query.message.message_id
+        page = await _day_page_of(db, bid, gid, mid, items)
+        await _day_set_view(db, bid, gid, mid, 'manage', page=page)
+        entries = _day_entries(await _read(db, _day_lists_key(bid, gid)))
+        for entry in entries:
+            if entry['id'] == mid:
+                entry.pop('home', None)
+        await _write(db, _day_lists_key(bid, gid), entries[-10:])
+        await db.commit()
+        text, markup = _day_manage_view(pair['id'], items)
+        try:
+            await query.edit_message_text(text, reply_markup=markup, parse_mode=HTML)
+        except TelegramError:
+            pass
+    await _safe_answer_query(query)
+
+
+async def _day_continue_arrange(update, context):
+    """[继续排卡]: open the full 排卡 picker (saved 卡资料 + 录入新卡), same as sending 排卡."""
+    from .card_archive import _load_archive
+    from .card_buttons import _paika_cancel_keyboard, _saved_identity_keyboard
+    from .card_messages import PAIKA_ENTRY_TEXT
+    from .card_picker import _arranged_today_keys, _remember_picker
+    query = update.callback_query
+    async with asynccontextmanager(get_db)() as db:
+        got = await _day_pair_guard(update, context, db)
+        if not got:
+            return
+        gid, bid, pair = got
+        uid = update.effective_user.id
+        saved = await _load_archive(db, bid, gid)
+        await _write(db, _key(bid, 'card_pending', gid, uid), {
+            'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
+            'data': {}, 'has_photo': False, 'amount': None})
+        await db.commit()
+        if saved:
+            sent = await context.bot.send_message(
+                chat_id=gid, text=PAIKA_ENTRY_TEXT,
+                reply_markup=_saved_identity_keyboard(saved, 0, await _arranged_today_keys(db, bid, gid)),
+                parse_mode=HTML)
+            await _remember_picker(db, bid, gid, uid, getattr(sent, 'message_id', None), 0)
+        else:
+            await context.bot.send_message(
+                chat_id=gid, text=messages.ENTRY_EMPTY, parse_mode=HTML,
+                reply_markup=_paika_cancel_keyboard())
+        await db.commit()
     await _safe_answer_query(query)
 
 
@@ -747,7 +810,17 @@ async def open_day_card(update, context):
             return
         gid, bid, uid, pair, original_id, card = got
         _, _, items = await _arranged_today(db, bid, gid)
-        await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'panel', original_id, card)
+        mid = query.message.message_id
+        from_manage = (await _day_view_of(db, bid, gid, mid)).get('view') == 'manage'
+        await _day_show(query, db, bid, gid, pair, items, mid, 'panel', original_id, card)
+        entries = _day_entries(await _read(db, _day_lists_key(bid, gid)))
+        for entry in entries:
+            if entry['id'] == mid:
+                if from_manage:
+                    entry['home'] = 'manage'
+                else:
+                    entry.pop('home', None)
+        await _write(db, _day_lists_key(bid, gid), entries[-10:])
         await db.commit()
     await _safe_answer_query(query)
 
@@ -763,7 +836,19 @@ async def back_day_list(update, context):
             return
         gid, bid, pair = got
         _, _, items = await _arranged_today(db, bid, gid)
-        await _day_show(query, db, bid, gid, pair, items, query.message.message_id, 'list')
+        mid = query.message.message_id
+        entry = await _day_view_of(db, bid, gid, mid)
+        view = entry.get('view') or 'list'
+        if view != 'manage' and entry.get('home') == 'manage' and (
+                view in ('panel', 'finpanel', 'amount') or entry.get('origin') in ('panel', 'finpanel')):
+            await _day_set_view(db, bid, gid, mid, 'manage')
+            text, markup = _day_manage_view(pair['id'], items)
+            try:
+                await query.edit_message_text(text, reply_markup=markup, parse_mode=HTML)
+            except TelegramError:
+                pass
+        else:
+            await _day_show(query, db, bid, gid, pair, items, mid, 'list')
         await db.commit()
     await _safe_answer_query(query)
 

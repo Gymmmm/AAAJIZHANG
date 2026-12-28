@@ -103,8 +103,11 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
             self.assertEqual(self.markup_label(A, 771), '🟢 排卡中 · 5万内', emoji)
             self.assertEqual(self.markup_label(B, 901), '🟢 排卡中 · 5万内', emoji)
             self.assertEqual(self.sent, [], 'reception is silent')
-            # idempotent: second reaction / removal does nothing new
+            # second reaction re-applies the 🟢 buttons (heals a failed earlier refresh), state unchanged
             await self.react(B, 901, ['👍'])
+            self.assertEqual(self.markup_label(A, 771), '🟢 排卡中 · 5万内', emoji)
+            self.assertEqual(self.markup_label(B, 901), '🟢 排卡中 · 5万内', emoji)
+            await self.react(B, 901, [], old=['👍'])
             self.bot.edit_message_reply_markup.assert_not_called()
             await self.react(B, 901, [], old=['👍'])
             self.assertTrue((await self.card()).get('received'))
@@ -149,13 +152,13 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
             _, _, items = await group_sync._arranged_today(db, BOT, A)
         body = group_sync._arranged_today_text(*await self._window(items))
         self.assertIn('⚪ 张自尧', body)
-        self.assertIn('⏳ 排卡中 1', body)
+        self.assertIn('· 排卡中 1', body)
         await self.react(B, 901, ['❤'])
         async with self.sessions() as db:
             _, _, items = await group_sync._arranged_today(db, BOT, A)
         body = group_sync._arranged_today_text(*await self._window(items))
         self.assertIn('🟢 张自尧', body)
-        self.assertIn('⏳ 排卡中 1', body)
+        self.assertIn('· 排卡中 1', body)
 
     async def _window(self, items):
         async with self.sessions() as db:

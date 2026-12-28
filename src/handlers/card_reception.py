@@ -17,6 +17,7 @@ from .card_state import (
 )
 from .card_store import (
     _key, _read, _write, claim_dispatch, dispatch_for_notice, recent_dispatches,
+    finish_dispatch_ack, release_dispatch_ack,
 )
 from .card_ux import CARD_STATUS_TOAST_FALLBACK as _CARD_STATUS_TOAST_FALLBACK
 
@@ -67,6 +68,10 @@ async def _mark_card_received(bot, db, bid, a_gid, b_gid, pair_id, original_id) 
     probe = dict(card)
     probe['_original'] = original_id
     if await _reception_blocked(db, bid, a_gid, pair_id, probe):
+        # Already received but still waiting for dispatch: a repeated gesture re-applies the
+        # 🟢 排卡中 buttons on A + B, so a transient button edit failure heals on retry.
+        if _is_received(card) and await _reception_retryable(db, bid, a_gid, pair_id, probe):
+            await _refresh_all_card_buttons(bot, a_gid, b_gid, card.get('id') or pair_id, original_id, card)
         return False
     mark_received(card, time.time())
     await _write(db, card_key, card)
@@ -77,6 +82,16 @@ async def _mark_card_received(bot, db, bid, a_gid, b_gid, pair_id, original_id) 
     except Exception as exc:
         logger.info('Day list refresh after reception skipped (%s)', type(exc).__name__)
     return True
+
+
+async def _reception_retryable(db, bid, a_gid, pair_id, card) -> bool:
+    """Received card still in 排卡中: not dispatched, closed, pending 撤卡 or cut."""
+    probe = dict(card)
+    probe.pop('received', None)
+    if isinstance(probe.get('data'), dict):
+        probe['data'] = dict(probe['data'])
+        probe['data'].pop('received', None)
+    return not await _reception_blocked(db, bid, a_gid, pair_id, probe)
 
 
 async def _b_card_for_message(db, bid, b_gid, pair, message_id):
@@ -115,7 +130,9 @@ async def _dispatch_card_active(db, bid, a_gid, card_id) -> bool:
 
 
 async def _ack_dispatch(db, context, b_chat_id, b_message_id) -> bool:
-    """Atomically claim the dispatch and reply literal '1' to the B dispatch message."""
+    """Atomically claim the dispatch (acked 0 -> 2), reply literal '1' to the B dispatch
+    message, then mark it acknowledged (2 -> 1). A failed send rolls back to 0 so the
+    next bare '1', reply '1' or reaction retries cleanly."""
     if not await claim_dispatch(db, b_chat_id, b_message_id):
         await db.rollback()
         return False
@@ -124,8 +141,16 @@ async def _ack_dispatch(db, context, b_chat_id, b_message_id) -> bool:
         await context.bot.send_message(
             chat_id=int(b_chat_id), text=ACK_REPLY_TEXT,
             reply_to_message_id=int(b_message_id), allow_sending_without_reply=True)
-    except TelegramError as exc:
+    except Exception as exc:
+        try:
+            await release_dispatch_ack(db, b_chat_id, b_message_id)
+            await db.commit()
+        except Exception as rb_exc:
+            logger.warning('Dispatch acknowledgement rollback failed (%s)', type(rb_exc).__name__)
         logger.warning('Dispatch acknowledgement reply failed (%s)', type(exc).__name__)
+        return False
+    await finish_dispatch_ack(db, b_chat_id, b_message_id)
+    await db.commit()
     return True
 
 
@@ -230,3 +255,18 @@ async def show_card_note(update, context):
                 return await _safe_answer_query(query, RECEIVED_TOAST, show_alert=False)
         toast = await _card_face_toast(db, bid, gid, pair, original_id)
     await _safe_answer_query(query, toast, show_alert=False)
+
+
+async def recover_dispatch_acks() -> int:
+    """Startup: release acknowledgement sends interrupted by a restart (acked 2 -> 0)."""
+    from .card_store import reset_stale_dispatch_acks
+    try:
+        async with asynccontextmanager(get_db)() as db:
+            released = await reset_stale_dispatch_acks(db, all_sending=True)
+            await db.commit()
+    except Exception as exc:
+        logger.warning('Dispatch acknowledgement recovery skipped (%s)', type(exc).__name__)
+        return 0
+    if released:
+        logger.info('Released %d interrupted dispatch acknowledgement(s)', released)
+    return released

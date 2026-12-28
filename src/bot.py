@@ -165,6 +165,9 @@ class AccountingBot:
         # 恢复未完成的撤卡催办循环
         await group_sync.recover_withdraw_reminders(application.bot)
 
+        # 释放重启前发送中断的派单回应占位，允许再次回应
+        await group_sync.recover_dispatch_acks()
+
     async def post_shutdown(self, application: Application):
         """应用关闭时的清理操作"""
         group_sync.stop_withdraw_reminders()
@@ -251,7 +254,7 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.confirm_day_withdraw, pattern=r'^yamdaywdok:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.cancel_day_withdraw, pattern=r'^yamdaywdno:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_page, pattern=r'^yamdaypage:[0-9a-f]{24}:\d+$'))
-        application.add_handler(CallbackQueryHandler(group_sync.day_action_pick, pattern=r'^yamdayact:[0-9a-f]{24}:(?:prio|amt|resend|done|wd|remind|rearr)$'))
+        application.add_handler(CallbackQueryHandler(group_sync.day_action_pick, pattern=r'^yamdayact:[0-9a-f]{24}:(?:prio|amt|resend|done|wd|remind|rearr|manage|continue)$'))
         application.add_handler(CallbackQueryHandler(group_sync.day_priority_toggle, pattern=r'^yamdaypick:[0-9a-f]{24}:prio:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.open_day_card, pattern=r'^yamdaycard:[0-9a-f]{24}:\d+$'))
         application.add_handler(CallbackQueryHandler(group_sync.back_day_list, pattern=r'^yamdayback:[0-9a-f]{24}$'))

@@ -350,6 +350,7 @@ from .card_reception import (
     _ack_by_notice, _ack_dispatch, _ack_latest, _added_ack_reaction, _b_card_for_message,
     _chat_is_b_side, _dispatch_card_active, _mark_card_received, _norm_emoji, _reception_blocked,
     handle_dispatch_ack_text, handle_message_reaction, show_card_note,
+    recover_dispatch_acks,
 )
 from .card_reminders import (
     WITHDRAW_AUTO_REMIND_MAX,

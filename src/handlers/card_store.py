@@ -34,6 +34,8 @@ _DISPATCH_TABLE_NEW_COLUMNS = (
     ('a_chat_id', 'TEXT'),
     ('a_notice_message_id', 'INTEGER'),
     ('acked', 'INTEGER NOT NULL DEFAULT 0'),
+    # Epoch seconds when an acknowledgement send was claimed (acked = 2, in flight).
+    ('ack_claimed_at', 'REAL'),
 )
 
 
@@ -116,18 +118,66 @@ async def _clear_amount_edits(db, bid, gid, original_id):
     await db.flush()
 
 
-async def claim_dispatch(db, b_chat_id, b_message_id):
+# acked: 0 = not acknowledged, 2 = acknowledgement send in flight, 1 = acknowledged (sent).
+ACK_SENDING = 2
+ACK_STALE_SECONDS = 60
+
+
+async def reset_stale_dispatch_acks(db, stale_seconds=ACK_STALE_SECONDS, *, all_sending=False):
+    """Release in-flight acknowledgement claims that were abandoned (crash mid-send).
+
+    all_sending=True (startup) releases every acked = 2 row; otherwise only claims older
+    than stale_seconds (or without a claim timestamp) are released back to acked = 0.
+    """
+    import time
     from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
+    if all_sending:
+        res = await db.execute(_sql(
+            'UPDATE sync_dispatch_messages SET acked = 0, ack_claimed_at = NULL WHERE acked = 2'))
+    else:
+        res = await db.execute(_sql(
+            'UPDATE sync_dispatch_messages SET acked = 0, ack_claimed_at = NULL '
+            'WHERE acked = 2 AND (ack_claimed_at IS NULL OR ack_claimed_at < :cut)'
+        ), {'cut': time.time() - float(stale_seconds)})
+    return res.rowcount
+
+
+async def claim_dispatch(db, b_chat_id, b_message_id):
+    """Atomically claim the dispatch for sending (acked 0 -> 2). False if already claimed/acked."""
+    import time
+    from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
+    await reset_stale_dispatch_acks(db)
     res = await db.execute(_sql(
-        'UPDATE sync_dispatch_messages SET acked = 1 '
+        'UPDATE sync_dispatch_messages SET acked = 2, ack_claimed_at = :t '
         'WHERE b_chat_id = :c AND b_message_id = :m AND acked = 0'
-    ), {'c': str(b_chat_id), 'm': int(b_message_id)})
+    ), {'c': str(b_chat_id), 'm': int(b_message_id), 't': time.time()})
     return res.rowcount == 1
+
+
+async def finish_dispatch_ack(db, b_chat_id, b_message_id):
+    """Mark a claimed acknowledgement as sent (acked 2 -> 1)."""
+    from sqlalchemy import text as _sql
+    await db.execute(_sql(
+        'UPDATE sync_dispatch_messages SET acked = 1, ack_claimed_at = NULL '
+        'WHERE b_chat_id = :c AND b_message_id = :m AND acked = 2'
+    ), {'c': str(b_chat_id), 'm': int(b_message_id)})
+
+
+async def release_dispatch_ack(db, b_chat_id, b_message_id):
+    """Roll a failed acknowledgement send back so it can be retried (acked 2 -> 0)."""
+    from sqlalchemy import text as _sql
+    await db.execute(_sql(
+        'UPDATE sync_dispatch_messages SET acked = 0, ack_claimed_at = NULL '
+        'WHERE b_chat_id = :c AND b_message_id = :m AND acked = 2'
+    ), {'c': str(b_chat_id), 'm': int(b_message_id)})
 
 
 async def dispatch_for_notice(db, a_chat_id, notice_message_id):
     from sqlalchemy import text as _sql
     await _ensure_dispatch_table(db)
+    await reset_stale_dispatch_acks(db)
     return (await db.execute(_sql(
         'SELECT b_chat_id, b_message_id, card_id FROM sync_dispatch_messages '
         'WHERE a_chat_id = :a AND a_notice_message_id = :n AND acked = 0'
@@ -137,6 +187,7 @@ async def dispatch_for_notice(db, a_chat_id, notice_message_id):
 async def recent_dispatches(db, a_chat_id, floor_s):
     from sqlalchemy import text as _sql
     await _ensure_dispatch_table(db)
+    await reset_stale_dispatch_acks(db)
     return (await db.execute(_sql(
         'SELECT b_chat_id, b_message_id, card_id FROM sync_dispatch_messages '
         'WHERE a_chat_id = :a AND acked = 0 AND created_at >= :f '
