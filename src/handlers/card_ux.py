@@ -2,15 +2,22 @@
 import html
 import re
 
-HTML = 'HTML'
+from .card_state import (
+    STATUS_ARRANGED,
+    STATUS_DISPATCHED,
+    STATUS_WITHDRAW_PENDING,
+    STATUS_WITHDRAWN,
+    STATUS_COMPLETED,
+    STATUS_VOIDED,
+    is_withdrawn,
+    is_completed,
+    is_dispatched,
+    is_closed,
+    is_received,
+    card_status,
+)
 
-# ---------- Business statuses ----------
-STATUS_ARRANGED = 'arranged'                  # ⌛ 排卡中
-STATUS_DISPATCHED = 'dispatched'              # 🔵 已派单
-STATUS_WITHDRAW_PENDING = 'withdraw_pending'  # 🛑 撤卡待确认（业务状态，卡面按钮保留原卡态）
-STATUS_WITHDRAWN = 'withdrawn'                # 🔴 已撤卡
-STATUS_COMPLETED = 'completed'                # 🟣 已完结
-STATUS_VOIDED = 'voided'                      # 🚫 已作废
+HTML = 'HTML'
 
 # ---------- Unified copy & emojis ----------
 WITHDRAWN_REMARK = '🔴 已撤卡'
@@ -127,49 +134,6 @@ def compact_amount(amount: str) -> str:
 
 
 # ---------- Card state predicates ----------
-def is_withdrawn(card) -> bool:
-    if not isinstance(card, dict):
-        return False
-    return bool(card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'))
-
-
-def is_completed(card) -> bool:
-    if not isinstance(card, dict):
-        return False
-    return bool(card.get('completed') or (card.get('data') or {}).get('completed'))
-
-
-def is_dispatched(card) -> bool:
-    if not isinstance(card, dict):
-        return False
-    return bool(card.get('dispatched') or (card.get('data') or {}).get('dispatched'))
-
-
-def is_received(card) -> bool:
-    """True once the arranged card was marked as taken by the receiving side."""
-    if not isinstance(card, dict):
-        return False
-    return bool(card.get('received') or (card.get('data') or {}).get('received'))
-
-
-def is_closed(card) -> bool:
-    return is_withdrawn(card) or is_completed(card)
-
-
-def card_status(card, *, pending_withdraw: bool = False) -> str:
-    if isinstance(card, dict) and card.get('voided'):
-        return STATUS_VOIDED
-    if is_withdrawn(card):
-        return STATUS_WITHDRAWN
-    if is_completed(card):
-        return STATUS_COMPLETED
-    if pending_withdraw or (isinstance(card, dict) and card.get('pending_withdraw')):
-        return STATUS_WITHDRAW_PENDING
-    if is_dispatched(card):
-        return STATUS_DISPATCHED
-    return STATUS_ARRANGED
-
-
 def status_badge(status: str) -> str:
     """Short status badge for 当日排卡 list rows and counts."""
     return {

@@ -33,8 +33,8 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
             start, end, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
         empty_text = group_sync._arranged_today_text(start, end, items)
         empty_kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
-        self.assertEqual(empty_text, '<b>📋 当日排卡</b>\n本账期暂无排卡记录。')
-        self.assertEqual(btn_texts(empty_kb), [['收起']])
+        self.assertEqual(empty_text, '<b>当日排卡</b>\n\n<blockquote>今日暂无排卡记录</blockquote>')
+        self.assertEqual(btn_texts(empty_kb), [['继续排卡', '收起']])
         _assert_clean_copy(self, empty_text)
 
         # Populate active (priority with amount, priority without amount, dispatched, pending withdraw) + finished
@@ -54,21 +54,18 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
             start, end, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
         body = group_sync._arranged_today_text(start, end, items, 0)
         kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
-        self.assertIn('<b>📋 当日排卡</b>', body)
-        self.assertIn(' 19:00 至 ', body)
-        self.assertIn('⏳ 排卡中 2　🔵 已派单 1', body)
-        self.assertIn('⚪ 张三 · 工行 · 🌟 5万内', body)
-        self.assertIn('⚪ 李四 · 农行 · 🌟 优先', body)
+        self.assertIn('<b>当日排卡</b>', body)
+        self.assertIn(' 19:00 — ', body)
+        self.assertIn('· 排卡中 2 · 已派单 1', body)
+        self.assertIn('⚪ 张三 · 工行 · ★ 5万内', body)
+        self.assertIn('⚪ 李四 · 农行 · ★ 优先', body)
         self.assertIn('🔵 王五 · 建行 · 10万内', body)
-        self.assertIn('已结束　2', body)
+        self.assertIn('已结束\n<blockquote>', body)
         self.assertIn('🔴 赵六 · 招行 · 3万内', body)
         self.assertIn('🟣 钱七 · 中行 · 5万内', body)
-        self.assertNotIn('🟣 钱七 · 中行 · 🌟', body)  # finished card never shows 🌟
+        self.assertNotIn('🟣 钱七 · 中行 · ★', body)  # finished card never shows 🌟
         self.assertEqual(btn_texts(kb), [
-            ['🌟 优先派单', '✏️ 修改额度'],
-            ['📩 重新发送', '📄 入金完成'],
-            ['📌 撤卡请求'],
-            ['🔄 重新排卡', '收起'],
+            ['管理卡片', '继续排卡', '收起'],
         ])
         _assert_clean_copy(self, body, *[b for row in btn_texts(kb) for b in row])
 
@@ -84,13 +81,13 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         u_tog, q_tog = make_query(self.bot, self.a_gid, 6100, f'yamdaypick:{self.pair_id}:prio:710')
         await group_sync.day_priority_toggle(u_tog, self.ctx)
         self.assertEqual(q_tog.answers[-1][0], '已设为优先派单')
-        self.assertIn('🌟 5万内', q_tog.edits[-1]['text'])
+        self.assertIn('★ 5万内', q_tog.edits[-1]['text'])
 
         # Toggle OFF -> toast 已取消优先
         u_tog2, q_tog2 = make_query(self.bot, self.a_gid, 6100, f'yamdaypick:{self.pair_id}:prio:710')
         await group_sync.day_priority_toggle(u_tog2, self.ctx)
         self.assertEqual(q_tog2.answers[-1][0], '已取消优先')
-        self.assertNotIn('🌟 5万内', q_tog2.edits[-1]['text'])
+        self.assertNotIn('★ 5万内', q_tog2.edits[-1]['text'])
 
         # Tap [✏️ 修改额度] -> picker -> select card -> 2x2 presets + [✏️ 自定义, ‹ 返回]
         u_amt_pick, q_amt_pick = make_query(self.bot, self.a_gid, 6100, f'yamdayact:{self.pair_id}:amt')
@@ -112,7 +109,7 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         u_set, q_set = make_query(self.bot, self.a_gid, 6100, f'yamdayset:{self.pair_id}:710:3')
         await group_sync.day_amount_preset(u_set, self.ctx)
         self.assertEqual(q_set.answers[-1][0], '已改为 3万内')
-        self.assertIn('<b>📋 当日排卡</b>', q_set.edits[-1]['text'])
+        self.assertIn('<b>当日排卡</b>', q_set.edits[-1]['text'])
         self.assertIn('⚪ 张三 · 工行 · 3万内', q_set.edits[-1]['text'])
         a_ed = [e for e in self.bot.edited_markups if e['chat_id'] == self.a_gid and e['message_id'] == 710]
         b_ed = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == 810]
@@ -199,7 +196,7 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         body = group_sync._arranged_today_text(start, end, items)
         self.assertIn('🔵 张自尧 · 湖北农信 · 5万内（拉停跟进中）', body)
         self.assertEqual(btn_texts(group_sync._day_list_keyboard(self.pair_id, items)),
-                         [['🔔 撤卡进度'], ['收起']])
+                         [['撤卡进度'], ['管理卡片', '继续排卡', '收起']])
 
         # Cross-day / stale manual complete is STILL strictly blocked
         u_blk, q_blk = make_query(self.bot, self.a_gid, 6300, f'yamdaydoneok:{self.pair_id}:730')
