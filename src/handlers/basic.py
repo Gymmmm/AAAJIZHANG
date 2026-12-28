@@ -50,7 +50,7 @@ async def start_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if service and group.day_cut_time:
             await service.add_day_cut_task(group)
 
-        await update.message.reply_text("✅ 记账已开启。入款默认人民币，下发默认 USDT。发送「账单」查看汇总。群组同步独立运行。")
+        await update.message.reply_text("✅ 记账已开启。入款默认人民币，下发默认 USDT。发送「账单」查看汇总。")
 
 
 async def stop_billing(update: Update, context: ContextTypes.DEFAULT_TYPE):
