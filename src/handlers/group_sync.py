@@ -4688,6 +4688,39 @@ def _business_window(now=None):
     return start, start + timedelta(days=1)
 
 
+async def _card_owner_gid(db, bid, gid):
+    """A group that owns the card records of this chat (the chat itself, or its paired source group)."""
+    own = (await db.scalars(select(SystemConfig.key).where(
+        SystemConfig.key.startswith(_key(bid, 'card', gid) + ':', autoescape=True)).limit(1))).first()
+    if own:
+        return gid
+    pair = await _read(db, _key(bid, 'pair', gid))
+    peer = pair.get('peer') if isinstance(pair, dict) else None
+    if peer is not None:
+        other = (await db.scalars(select(SystemConfig.key).where(
+            SystemConfig.key.startswith(_key(bid, 'card', peer) + ':', autoescape=True)).limit(1))).first()
+        if other:
+            return peer
+    return gid
+
+
+async def ended_business_day_card_counts(db, bid, gid, boundary=None):
+    """(total, completed) of 当日排卡 for the business day that ended at the latest 19:00 boundary.
+
+    At 19:00:00 the current window is already the new business day, so the probe time is
+    one microsecond before the latest boundary: that is the business day that just ended.
+    Same scope as 当日排卡 (arranged, not voided, latest round per 姓名+银行). The 🗓 已切日
+    flag set by execute_card_day_cut does not change these counts.
+    """
+    from datetime import timedelta
+    start, _ = _business_window(boundary)
+    probe = start - timedelta(microseconds=1)
+    owner = await _card_owner_gid(db, bid, gid)
+    _, _, items = await _arranged_today(db, bid, owner, now=probe)
+    completed = sum(1 for x in items if x.get('completed'))
+    return len(items), completed
+
+
 def _db_utc_epoch(stamp):
     """system_configs timestamps are stored as naive UTC."""
     from datetime import timezone

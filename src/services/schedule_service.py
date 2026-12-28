@@ -1,15 +1,86 @@
 """Per-chat closing schedule using the same period rules as manual save."""
 import json
 import logging
-from decimal import Decimal
+from datetime import timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
 from config import config
 from ..models import Group, get_db
 from .billing_service import BillingService
-from ..utils.formatter import Formatter
 from ..utils.day_cut import DEFAULT_DAY_CUT_HOUR as CARD_DAY_CUT_HOUR
+
+logger = logging.getLogger(__name__)
+
+
+def _compact_number(value) -> str:
+    """Plain number without trailing zeros: 50000.00 -> 50000, 6800.50 -> 6800.5."""
+    try:
+        d = Decimal(str(value if value is not None else 0))
+    except (InvalidOperation, ValueError):
+        return '0'
+    if d == 0:
+        return '0'
+    text = format(d.normalize(), 'f')
+    if '.' in text:
+        text = text.rstrip('0').rstrip('.')
+    return text
+
+
+def _nonzero(value) -> bool:
+    try:
+        return Decimal(str(value if value is not None else 0)) != 0
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def _flow_part(label, count, primary, primary_fmt, secondary, secondary_fmt) -> str:
+    part = f'{label} {int(count or 0)}笔'
+    if _nonzero(primary):
+        part += ' ' + primary_fmt.format(_compact_number(primary))
+    elif _nonzero(secondary):
+        part += ' ' + secondary_fmt.format(_compact_number(secondary))
+    return part
+
+
+def format_flow_line(summary) -> str:
+    """Concise one-line ledger summary; a side without records is left out."""
+    summary = summary or {}
+    parts = []
+    if int(summary.get('deposit_count') or 0) > 0:
+        # 入款 is recorded in CNY; fall back to U only when no CNY amount exists.
+        parts.append(_flow_part('入款', summary.get('deposit_count'), summary.get('deposit_cny'), '¥{}',
+                                summary.get('deposit_amount'), '{}U'))
+    if int(summary.get('withdraw_count') or 0) > 0:
+        # 下发 is recorded in USDT; fall back to ¥ when no U amount exists.
+        parts.append(_flow_part('下发', summary.get('withdraw_count'), summary.get('withdraw_amount'), '{}U',
+                                summary.get('withdraw_cny'), '¥{}'))
+    return '｜'.join(parts)
+
+
+def _local_tz():
+    try:
+        return ZoneInfo(config.TIMEZONE)
+    except Exception:
+        return ZoneInfo('Asia/Phnom_Penh')
+
+
+def format_day_cut_notice(summary, total_cards, completed_cards, boundary_utc) -> str:
+    """Minimal 19:00 day-cut notice for the business day that just ended."""
+    if boundary_utc.tzinfo is None:
+        boundary_utc = boundary_utc.replace(tzinfo=timezone.utc)
+    local_end = boundary_utc.astimezone(_local_tz())
+    # The ended business day is the one in progress one minute before the boundary.
+    day = (local_end - timedelta(minutes=1)).strftime('%m-%d')
+    lines = [f'🗓 已日切（{day}）', f'当日排卡：共 {int(total_cards)} 张，已完结 {int(completed_cards)} 张']
+    flow = format_flow_line(summary)
+    if flow:
+        lines.append(flow)
+    lines.append('新账期已开始')
+    return '\n'.join(lines)
+
 
 class ScheduleService:
     def __init__(self, bot):
@@ -48,6 +119,17 @@ class ScheduleService:
         if self.scheduler.get_job(f'day_cut_{group_id}'):
             self.scheduler.remove_job(f'day_cut_{group_id}')
 
+    async def _ended_day_card_counts(self, db, group_id, boundary):
+        from ..handlers import group_sync
+        bid = getattr(self.bot, 'id', None)
+        if not bid or boundary is None:
+            return 0, 0
+        try:
+            return await group_sync.ended_business_day_card_counts(db, bid, group_id, boundary=boundary)
+        except Exception:
+            logger.exception('Day-cut card count failed for chat %s', group_id)
+            return 0, 0
+
     async def execute_day_cut(self, group_id):
         try:
             async for db in get_db():
@@ -57,8 +139,10 @@ class ScheduleService:
                 period=await BillingService.close_period(db,group_id,scheduled=True)
                 if period:
                     summary={k:Decimal(v) if isinstance(v,str) else v for k,v in json.loads(period.summary).items()}
-                    await self.bot.send_message(chat_id=group_id,text=Formatter.format_summary(summary,
-                        f'日切账期 #{period.id} 已保存')+'\n历史账单保留，本期重新计账。')
+                    # Counted before the card refresh; the 已切日 flag does not affect the counts anyway.
+                    total, completed = await self._ended_day_card_counts(db, group_id, period.end_at)
+                    await self.bot.send_message(chat_id=group_id,
+                        text=format_day_cut_notice(summary, total, completed, period.end_at))
         except Exception:
             logging.exception('Yam scheduled close failed for chat %s',group_id)
         finally:
