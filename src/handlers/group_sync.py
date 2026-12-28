@@ -201,7 +201,7 @@ async def manage_sync(update, context):
 
 WITHDRAW_SEND_FAILED_TEXT = '撤卡通知发送失败，已保留原状态，请稍后重试。'
 WITHDRAW_NUDGE_COOLDOWN = 60  # seconds between manual [🔔 再次提醒] nudges per card
-WITHDRAW_FOLLOWED_TEXT = '<b>🟡 拉停跟进中</b>\n等待确认已拉停'
+WITHDRAW_FOLLOWED_TEXT = '<b>🟡 拉停跟进中</b>\n\n等待确认已拉停'
 WITHDRAW_COMPLETE_BLOCKED_TOAST = '撤卡确认中，暂不可手动完结'
 
 
@@ -4197,7 +4197,7 @@ def _relay_text(text: str):
         return None
     region = _relay_region(text)
     body = f'{region} {amount}' if region else f'{amount}'
-    return f'<b>🔔 派单通知</b>\n{_h(body)}'
+    return f'<b>🔔 派单通知</b>\n\n{_h(body)}'
 
 
 # B-group reply `+<amount>` / `＋ <amount>` to a synced card: auto-ledger in A + auto-complete.
@@ -4351,7 +4351,7 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
     # Send check-account notice BEFORE marking card completed!
     notice = card.get('notice') or original_id
     amt_str = _fmt_plus_amount(amount)
-    check_text = f'<b>📢 查账通知</b>\n入账 {amt_str}，请核实到账，水单稍后补发'
+    check_text = f'<b>📢 查账通知</b>\n\n入账 {amt_str}，请核实，水单稍后补发'
     if not notice:
         check_text += f'\n{_h(_card_ident_line(card.get("data") or {}))}'
     try:
@@ -4376,6 +4376,34 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
     await _say('✅ 已通知查账')
 
 
+# B-group dispatch message -> card mapping. Telegram never nests reply_to_message, so a
+# `+金额` reply to the dispatch message itself is resolved through this table.
+_DISPATCH_TABLE_SQL = (
+    'CREATE TABLE IF NOT EXISTS sync_dispatch_messages ('
+    'b_chat_id TEXT NOT NULL, b_message_id INTEGER NOT NULL, card_id INTEGER NOT NULL, '
+    'created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (b_chat_id, b_message_id))'
+)
+DISPATCH_NOTIFIED_TEXT = '✅ 已通知派单'
+
+
+async def _record_dispatch_message(db, b_chat_id, b_message_id, card_id):
+    from sqlalchemy import text as _sql
+    await db.execute(_sql(_DISPATCH_TABLE_SQL))
+    await db.execute(_sql(
+        'INSERT OR REPLACE INTO sync_dispatch_messages (b_chat_id, b_message_id, card_id) '
+        'VALUES (:c, :m, :k)'), {'c': str(b_chat_id), 'm': int(b_message_id), 'k': int(card_id)})
+
+
+async def _dispatch_message_card(db, b_chat_id, b_message_id):
+    """card_id (A-group original card message id) for a recorded B-group dispatch message, else None."""
+    from sqlalchemy import text as _sql
+    await db.execute(_sql(_DISPATCH_TABLE_SQL))
+    row = (await db.execute(_sql(
+        'SELECT card_id FROM sync_dispatch_messages WHERE b_chat_id = :c AND b_message_id = :m'
+    ), {'c': str(b_chat_id), 'm': int(b_message_id)})).first()
+    return int(row[0]) if row else None
+
+
 async def relay_b_card_reply(update, context):
     """B group replies to a synced card -> relay amount (and region) under the A-group card."""
     if not _group(update):
@@ -4393,6 +4421,25 @@ async def relay_b_card_reply(update, context):
             return
         mapped = await _read(db, _key(bid, 'msg', gid, replied.message_id))
         if not mapped or mapped.get('id') != pair['id'] or mapped.get('peer') != pair['peer']:
+            # Not a direct card reply: a `+金额` reply to an earlier dispatch message still counts.
+            if mapped or not _B_PLUS_PREFIX_RE.match(text):
+                return
+            dispatch_card_id = await _dispatch_message_card(db, gid, replied.message_id)
+            if not dispatch_card_id:
+                return
+            a_gid, original_id = pair['peer'], dispatch_card_id
+            card_key = _key(bid, 'card', a_gid, original_id)
+            card = await _read(db, card_key)
+            if not isinstance(card, dict) or card.get('id') != pair['id']:
+                return  # dispatch message does not belong to this pair's card
+            plus_amount = _b_plus_amount(text)
+            if plus_amount is None:
+                try:
+                    await msg.reply_text('格式有误，请回复 +金额，例如 +50000')
+                except TelegramError:
+                    pass
+                return
+            await _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, card, card_key, plus_amount)
             return
         a_gid, original_id = pair['peer'], mapped.get('message')
         card_key = _key(bid, 'card', a_gid, original_id)
@@ -4458,6 +4505,7 @@ async def relay_b_card_reply(update, context):
         except TelegramError:
             return
         await _write(db, receipt, {'id': pair['id']})
+        await _record_dispatch_message(db, gid, msg.message_id, original_id)
         changed_card = False
         if not _is_dispatched(card) or (card.get('data') or {}).get('优先'):
             data = dict(card.get('data') or {})
@@ -4473,6 +4521,11 @@ async def relay_b_card_reply(update, context):
             await _refresh_all_card_buttons(
                 context.bot, a_gid, gid, card.get('id') or pair['id'], original_id, card)
             await _refresh_day_lists(context.bot, db, bid, a_gid)
+        # Relay to the peer succeeded: confirm back to the dispatch sender.
+        try:
+            await msg.reply_text(DISPATCH_NOTIFIED_TEXT)
+        except TelegramError:
+            pass
 
 
 

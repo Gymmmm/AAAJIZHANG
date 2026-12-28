@@ -22,15 +22,15 @@ ARRANGING_LABEL = '⌛ 排卡中'
 PRIORITY_SUFFIX = ' 麻烦优先安排'
 
 # Tier 5 (plain text, not bold)
-ARRANGE_NOTICE_TEXT = '📢 排卡通知\n已发出卡信息，请等待派单'
+ARRANGE_NOTICE_TEXT = '📢 排卡通知\n\n已发出卡信息，请等待派单'
 
 # State-change guard toast (short plain text, no emoji/period)
 STATE_CHANGED_TOAST = '状态已变化，已为你刷新'
 
 # Compact 2-line templates (never mention group labels or syncing)
 WITHDRAW_SENT_TEXT = '撤卡申请已发送，等待确认'
-WITHDRAW_SENT_HTML = '<b>🛑 撤卡申请已发送</b>\n等待确认'
-WITHDRAW_NOTICE_HTML = '<b>🛑 撤卡通知</b>\n请求撤卡，确认撤卡请点击确认'
+WITHDRAW_SENT_HTML = '<b>🛑 撤卡申请已发送</b>\n\n等待确认'
+WITHDRAW_NOTICE_HTML = '<b>🛑 撤卡通知</b>\n\n请求撤卡，确认撤卡请点击确认'
 
 # ---------- Short bank names (max 4 chars for narrow mobile buttons) ----------
 _SHORT_BANK_EXACT = {
@@ -299,7 +299,7 @@ def card_status_button_row(
 # Click toast for the card-face button. Never mentions groups or syncing.
 CARD_STATUS_TOASTS = {
     STATUS_ARRANGED: '排卡中，等待派单',
-    STATUS_DISPATCHED: '已派单，等待回款',
+    STATUS_DISPATCHED: '已派单，等待入账',
     STATUS_WITHDRAW_PENDING: '撤卡申请已发送，等待确认。',
     STATUS_WITHDRAWN: '该卡已撤卡，如需继续请重新排卡',
     STATUS_COMPLETED: '该卡已完结，如需继续请重新排卡',
@@ -349,8 +349,8 @@ def withdraw_notice_html(
         title, body = '🛑 撤卡通知', '请求撤卡，确认撤卡请点击确认'
     ident = str(fallback_ident or '').strip()
     if ident:
-        return f'<b>{title}</b>\n{body}\n{h(ident)}'
-    return f'<b>{title}</b>\n{body}'
+        return f'<b>{title}</b>\n\n{body}\n{h(ident)}'
+    return f'<b>{title}</b>\n\n{body}'
 
 
 def withdraw_sent_html(
@@ -368,16 +368,16 @@ def withdraw_sent_html(
         title, body = '🛑 撤卡申请已发送', '等待确认'
     ident = str(fallback_ident or '').strip()
     if ident:
-        return f'<b>{title}</b>\n{body}\n{h(ident)}'
-    return f'<b>{title}</b>\n{body}'
+        return f'<b>{title}</b>\n\n{body}\n{h(ident)}'
+    return f'<b>{title}</b>\n\n{body}'
 
 
 def withdraw_done_html(summary: str = '', *, fallback_ident: str = '') -> str:
     """Compact 2-line withdrawal confirmed notice (edited in place, never deleted)."""
     ident = str(fallback_ident or '').strip()
     if ident:
-        return f'<b>{WITHDRAWN_REMARK}</b>\n撤卡已确认\n{h(ident)}'
-    return f'<b>{WITHDRAWN_REMARK}</b>\n撤卡已确认'
+        return f'<b>{WITHDRAWN_REMARK}</b>\n\n撤卡已确认\n{h(ident)}'
+    return f'<b>{WITHDRAWN_REMARK}</b>\n\n撤卡已确认'
 
 
 def card_expired_button_label(data) -> str:

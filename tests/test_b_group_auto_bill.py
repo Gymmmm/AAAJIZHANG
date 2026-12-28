@@ -162,7 +162,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(notices), 1)
             self.assertEqual(notices[0]['reply_to_message_id'], oid)
             amt = '32000.5' if '32000.5' in text else '32000'
-            self.assertEqual(notices[0]['text'], f'<b>📢 查账通知</b>\n入账 {amt}，请核实到账，水单稍后补发')
+            self.assertEqual(notices[0]['text'], f'<b>📢 查账通知</b>\n\n入账 {amt}，请核实，水单稍后补发')
             self.assertNotIn('+', notices[0]['text'])
             self.assertFalse(any('派单通知' in t for t in a))
         async with self.sessions() as db:
@@ -236,5 +236,117 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.card()).get('completed'))
         # reply to a non-card B message is ignored too
         await self.send(B, '+32000', reply_to=12345)
+        self.assertEqual(await self.deposits(), [])
+        self.assertEqual(self.sent, [])
+
+
+class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
+    """Dispatch feedback to B, and `+金额` replies to the B dispatch message itself."""
+
+    # Inherited cases already ran in the parent class; keep only the new ones here.
+    test_plus_reply_bills_completes_and_notifies = None
+    test_day_list_refreshed = None
+    test_plain_amount_still_only_dispatches = None
+    test_invalid_plus_forms_do_not_bill_or_dispatch = None
+    test_redelivery_does_not_double_bill = None
+    test_closed_states_do_not_bill = None
+    test_standalone_plus_in_b_is_ignored = None
+
+    async def mapped_card(self, b_mid, b_gid=B):
+        from sqlalchemy import text
+        async with self.sessions() as db:
+            try:
+                row = (await db.execute(text(
+                    'SELECT card_id FROM sync_dispatch_messages WHERE b_chat_id = :c AND b_message_id = :m'
+                ), {'c': str(b_gid), 'm': b_mid})).first()
+            except Exception:
+                return None
+            return row[0] if row else None
+
+    def feedback(self, reply_to):
+        return [s for s in self.sent if s.get('chat_id') == B and s.get('text') == '✅ 已通知派单'
+                and s.get('reply_to_message_id') == reply_to]
+
+    async def test_dispatch_confirms_to_b_and_records_mapping(self):
+        await self.seed()
+        u = await self.send(B, '山西 23800', reply_to=901, mid=6001)
+        self.assertTrue(any(t == '<b>🔔 派单通知</b>\n\n山西 23800' for t in self.a_texts()), self.a_texts())
+        self.assertEqual(len(self.feedback(6001)), 1, self.sent)
+        self.assertEqual(await self.mapped_card(6001), 771)
+        self.assertTrue((await self.card()).get('dispatched'))
+        # Redelivery of the same dispatch message: no second relay, no second feedback.
+        self.sent.clear()
+        await self.dispatch(u)
+        self.assertEqual(self.sent, [])
+
+    async def test_ignored_or_failed_dispatch_sends_no_feedback(self):
+        await self.seed()
+        # Casual chat is ignored.
+        u = await self.send(B, '收到谢谢', reply_to=901, mid=6101)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(await self.mapped_card(6101))
+        # Relay to A fails: no feedback, nothing recorded.
+        from telegram.error import TelegramError
+        self.bot.send_message.side_effect = TelegramError('boom')
+        try:
+            await self.send(B, '山西 23800', reply_to=901, mid=6102)
+        finally:
+            self.bot.send_message.side_effect = None
+        self.assertFalse(any(s.get('text') == '✅ 已通知派单' for s in self.sent))
+        self.assertIsNone(await self.mapped_card(6102))
+        self.assertFalse((await self.card()).get('dispatched'))
+
+    async def test_plus_reply_to_dispatch_message_bills_and_notifies(self):
+        await self.seed()
+        await self.send(B, '山西 23800', reply_to=901, mid=6201)
+        await self.send(B, '+23800', reply_to=6201, mid=6202)
+        rows = await self.deposits()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(Decimal(str(rows[0].amount)), Decimal('23800'))
+        notices = [s for s in self.sent if s.get('chat_id') == A and '查账通知' in (s.get('text') or '')]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]['reply_to_message_id'], 771)
+        self.assertEqual(notices[0]['text'], '<b>📢 查账通知</b>\n\n入账 23800，请核实，水单稍后补发')
+        ack = [s for s in self.sent if s.get('chat_id') == B and s.get('text') == '✅ 已通知查账']
+        self.assertEqual(len(ack), 1, self.sent)
+        self.assertEqual(ack[0].get('reply_to_message_id'), 6202)
+        self.assertFalse((await self.card()).get('completed'))
+        # Reply to an unrelated B message is still ignored.
+        await self.send(B, '+100', reply_to=6999, mid=6203)
+        self.assertEqual(len(await self.deposits()), 1)
+        self.assertEqual(self.sent, [])
+        # Non-amount reply to the dispatch message is ignored.
+        await self.send(B, '山西 100', reply_to=6201, mid=6204)
+        self.assertEqual(self.sent, [])
+
+    async def test_plus_reply_to_dispatch_message_respects_guards(self):
+        cases = [dict(completed=True), dict(withdrawn=True), dict(pending_withdraw=True), dict(voided=True)]
+        expect = ['该卡已完结', '该卡已撤卡', '撤卡待确认，本笔未入账，请人工核对。', '该卡已作废']
+        for i, (kw, want) in enumerate(zip(cases, expect)):
+            oid, b_mid, d_mid = 771 + i, 901 + i, 6301 + i
+            await self.seed(oid=oid, b_mid=b_mid, dispatched=True)
+            # Record the dispatch while the card is still open, then close it.
+            async with self.sessions() as db:
+                await group_sync._record_dispatch_message(db, B, d_mid, oid)
+                card = await group_sync._read(db, group_sync._key(BOT, 'card', A, oid))
+                card.update(kw)
+                if kw.get('voided'):
+                    card['arranged'] = True
+                await group_sync._write(db, group_sync._key(BOT, 'card', A, oid), card)
+                await db.commit()
+            await self.send(B, '+23800', reply_to=d_mid)
+            self.assertEqual(await self.deposits(), [], kw)
+            self.assertIn(want, self.b_texts(), (kw, self.b_texts()))
+            self.assertFalse(any('查账通知' in t for t in self.a_texts()))
+
+    async def test_dispatch_mapping_of_other_pair_is_ignored(self):
+        await self.seed()
+        async with self.sessions() as db:
+            await group_sync._record_dispatch_message(db, B, 6401, 771)
+            card = await group_sync._read(db, group_sync._key(BOT, 'card', A, 771))
+            card['id'] = 'ffffffffffffffffffffffff'
+            await group_sync._write(db, group_sync._key(BOT, 'card', A, 771), card)
+            await db.commit()
+        await self.send(B, '+23800', reply_to=6401)
         self.assertEqual(await self.deposits(), [])
         self.assertEqual(self.sent, [])
