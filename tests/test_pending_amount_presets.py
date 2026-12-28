@@ -245,7 +245,7 @@ class PendingAmountPresetTests(_Setup):
         try:
             upd, q = self.cb('yampendamt:3', uid=555)
             await group_sync.pending_amount_preset(upd, self.ctx)
-            self.assertEqual(q.answer.call_args.args[0], '仅限授权操作人。')
+            self.assertEqual(q.answer.call_args.args[0], '仅限授权操作人')
         finally:
             self.bot.get_chat_member.return_value = NS(status='administrator')
         self.assertEqual(await self.cards(), {})

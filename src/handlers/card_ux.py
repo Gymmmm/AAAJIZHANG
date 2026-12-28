@@ -29,8 +29,8 @@ STATE_CHANGED_TOAST = '状态已变化，已为你刷新'
 
 # Compact 2-line templates (never mention group labels or syncing)
 WITHDRAW_SENT_TEXT = '撤卡申请已发送，等待确认'
-WITHDRAW_SENT_HTML = '<b>🛑 撤卡申请已发送</b>\n\n等待确认'
-WITHDRAW_NOTICE_HTML = '<b>🛑 撤卡通知</b>\n\n请求撤卡，确认撤卡请点击确认'
+WITHDRAW_SENT_HTML = '<b>撤卡申请已发送</b>\n\n<blockquote>等待确认</blockquote>'
+WITHDRAW_NOTICE_HTML = '<b>撤卡通知</b>\n\n<blockquote>请求撤卡，请核实后点击下方确认</blockquote>'
 
 # ---------- Short bank names (max 4 chars for narrow mobile buttons) ----------
 _SHORT_BANK_EXACT = {
@@ -300,7 +300,7 @@ def card_status_button_row(
 CARD_STATUS_TOASTS = {
     STATUS_ARRANGED: '排卡中，等待派单',
     STATUS_DISPATCHED: '已派单，等待入账',
-    STATUS_WITHDRAW_PENDING: '撤卡申请已发送，等待确认。',
+    STATUS_WITHDRAW_PENDING: '撤卡申请已发送，等待确认',
     STATUS_WITHDRAWN: '该卡已撤卡，如需继续请重新排卡',
     STATUS_COMPLETED: '该卡已完结，如需继续请重新排卡',
     STATUS_VOIDED: '该卡已作废',
@@ -314,7 +314,7 @@ def card_status_toast(card, *, pending_withdraw: bool = False, followed_up: bool
         return CARD_STATUS_TOAST_FALLBACK
     status = card_status(card, pending_withdraw=pending_withdraw)
     if status == STATUS_WITHDRAW_PENDING:
-        return '拉停已跟进，等待确认撤卡。' if followed_up else '撤卡申请已发送，等待确认。'
+        return '拉停已跟进，等待确认撤卡' if followed_up else '撤卡申请已发送，等待确认'
     return CARD_STATUS_TOASTS.get(status, CARD_STATUS_TOAST_FALLBACK)
 
 
@@ -342,15 +342,16 @@ def withdraw_notice_html(
     Only appends fallback_ident when the message cannot reply to the original card.
     """
     if dispatched and followed_up:
-        title, body = '🟡 拉停跟进中', '确认已拉停后再点击确认撤卡'
+        title, body = '拉停跟进中', '已确认跟进，拉停完成后请点击下方确认撤卡'
     elif dispatched:
-        title, body = '🚨 拉停通知', '该卡已派单，请核实能否拉停'
+        title, body = '拉停通知', '该卡已派单，请先确认跟进，拉停后再确认撤卡'
     else:
-        title, body = '🛑 撤卡通知', '请求撤卡，确认撤卡请点击确认'
+        title, body = '撤卡通知', '请求撤卡，请核实后点击下方确认'
     ident = str(fallback_ident or '').strip()
+    text = f'<b>{title}</b>\n\n<blockquote>{body}</blockquote>'
     if ident:
-        return f'<b>{title}</b>\n\n{body}\n{h(ident)}'
-    return f'<b>{title}</b>\n\n{body}'
+        text += f'\n{h(ident)}'
+    return text
 
 
 def withdraw_sent_html(
@@ -361,23 +362,25 @@ def withdraw_sent_html(
 ) -> str:
     """Compact 2-line A-side receipt for withdrawal/pause request."""
     if dispatched and followed_up:
-        title, body = '🟡 拉停跟进中', '等待确认已拉停'
+        title, body = '拉停跟进中', '等待确认已拉停'
     elif dispatched:
-        title, body = '🚨 拉停申请已发送', '等待确认'
+        title, body = '拉停申请已发送', '等待确认'
     else:
-        title, body = '🛑 撤卡申请已发送', '等待确认'
+        title, body = '撤卡申请已发送', '等待确认'
     ident = str(fallback_ident or '').strip()
+    text = f'<b>{title}</b>\n\n<blockquote>{body}</blockquote>'
     if ident:
-        return f'<b>{title}</b>\n\n{body}\n{h(ident)}'
-    return f'<b>{title}</b>\n\n{body}'
+        text += f'\n{h(ident)}'
+    return text
 
 
 def withdraw_done_html(summary: str = '', *, fallback_ident: str = '') -> str:
     """Compact 2-line withdrawal confirmed notice (edited in place, never deleted)."""
     ident = str(fallback_ident or '').strip()
+    text = '<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>'
     if ident:
-        return f'<b>{WITHDRAWN_REMARK}</b>\n\n撤卡已确认\n{h(ident)}'
-    return f'<b>{WITHDRAWN_REMARK}</b>\n\n撤卡已确认'
+        text += f'\n{h(ident)}'
+    return text
 
 
 def card_expired_button_label(data) -> str:

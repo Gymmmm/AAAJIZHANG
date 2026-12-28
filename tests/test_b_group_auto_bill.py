@@ -162,7 +162,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(notices), 1)
             self.assertEqual(notices[0]['reply_to_message_id'], oid)
             amt = '32000.5' if '32000.5' in text else '32000'
-            self.assertEqual(notices[0]['text'], f'<b>📢 查账通知</b>\n\n入账 {amt}，请核实，水单稍后补发')
+            self.assertEqual(notices[0]['text'], f'<b>查账通知</b>\n\n入账金额：<b>{amt}</b>\n<blockquote>请核实到账，水单稍后补发</blockquote>')
             self.assertNotIn('+', notices[0]['text'])
             self.assertFalse(any('派单通知' in t for t in a))
         async with self.sessions() as db:
@@ -270,7 +270,7 @@ class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
     async def test_dispatch_confirms_to_b_and_records_mapping(self):
         await self.seed()
         u = await self.send(B, '山西 23800', reply_to=901, mid=6001)
-        self.assertTrue(any(t == '<b>🔔 派单通知</b>\n\n山西 23800' for t in self.a_texts()), self.a_texts())
+        self.assertTrue(any(t == '<b>派单通知</b>\n\n地区：山西\n金额：<b>23800</b>' for t in self.a_texts()), self.a_texts())
         self.assertEqual(len(self.feedback(6001)), 1, self.sent)
         self.assertEqual(await self.mapped_card(6001), 771)
         self.assertTrue((await self.card()).get('dispatched'))
@@ -306,7 +306,7 @@ class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
         notices = [s for s in self.sent if s.get('chat_id') == A and '查账通知' in (s.get('text') or '')]
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]['reply_to_message_id'], 771)
-        self.assertEqual(notices[0]['text'], '<b>📢 查账通知</b>\n\n入账 23800，请核实，水单稍后补发')
+        self.assertEqual(notices[0]['text'], '<b>查账通知</b>\n\n入账金额：<b>23800</b>\n<blockquote>请核实到账，水单稍后补发</blockquote>')
         ack = [s for s in self.sent if s.get('chat_id') == B and s.get('text') == '✅ 已通知查账']
         self.assertEqual(len(ack), 1, self.sent)
         self.assertEqual(ack[0].get('reply_to_message_id'), 6202)

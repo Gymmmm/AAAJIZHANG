@@ -90,11 +90,11 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         u, q = make_query(self.bot, self.b_gid, notice_mid, f'yampause:{ident}')
         await group_sync.confirm_pause(u, self.ctx)
 
-        self.assertNotIn('反馈未送达，请人工联系或重试。', [a[0] for a in q.answers])
+        self.assertNotIn('反馈未送达，请人工联系或重试', [a[0] for a in q.answers])
         self.assertEqual(q.answers[-1][0], '已撤卡')
         receipts = self._a_receipts()
         self.assertEqual(len(receipts), 1)
-        self.assertTrue(receipts[0]['text'].startswith('<b>🔴 已撤卡</b>\n\n撤卡已确认\n杨麒麟 · 工行'))
+        self.assertTrue(receipts[0]['text'].startswith('<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>\n杨麒麟 · 工行'))
         self.assertIsNone(receipts[0].get('reply_to_message_id'))
         self.assertTrue((await self._pause(ident))['confirmed'])
         card = await self._card()
@@ -124,7 +124,7 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(q.answers[-1][0], '已撤卡')
         self.assertTrue((await self._pause(ident))['confirmed'])
         edited = [e for e in self.bot.edited_texts if e['chat_id'] == self.a_gid and e['message_id'] == a_notice]
-        self.assertTrue(edited[-1]['text'].startswith('<b>🔴 已撤卡</b>\n\n撤卡已确认\n杨麒麟 · 工行'))
+        self.assertTrue(edited[-1]['text'].startswith('<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>\n杨麒麟 · 工行'))
 
     async def test_total_delivery_failure_keeps_pending_and_logs(self):
         ident, notice_mid = await self._pending_withdraw()
@@ -137,7 +137,7 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         u, q = make_query(self.bot, self.b_gid, notice_mid, f'yampause:{ident}')
         with self.assertLogs('src.handlers.group_sync', level='WARNING') as logs:
             await group_sync.confirm_pause(u, self.ctx)
-        self.assertEqual(q.answers[-1][0], '反馈未送达，请人工联系或重试。')
+        self.assertEqual(q.answers[-1][0], '反馈未送达，请人工联系或重试')
         self.assertFalse((await self._pause(ident))['confirmed'])
         self.assertTrue(any('Message to be replied not found' in line for line in logs.output))
 

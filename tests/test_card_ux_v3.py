@@ -272,7 +272,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         await mk_reply('湖北 32000', 8002)
         a_msgs = [m for m in self.bot.sent if m['chat_id'] == self.a_gid]
         self.assertEqual(len(a_msgs), 1)
-        self.assertEqual(a_msgs[0]['text'], '<b>🔔 派单通知</b>\n\n湖北 32000')
+        self.assertEqual(a_msgs[0]['text'], '<b>派单通知</b>\n\n地区：湖北\n金额：<b>32000</b>')
         a_markup = [e for e in self.bot.edited_markups if e['chat_id'] == self.a_gid and e['message_id'] == 771]
         b_markup = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == 901]
         self.assertEqual(btn_texts(a_markup[-1]['reply_markup']), [['🔵 已派单 · 5万内']])
@@ -320,8 +320,9 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         await group_sync.confirm_day_withdraw(u_w, self.ctx)
         b_notices = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '拉停' in m.get('text', '')]
         self.assertEqual(len(b_notices), 1)
-        self.assertIn('🚨 拉停通知', b_notices[0]['text'])
-        self.assertIn('该卡已派单，请核实能否拉停', b_notices[0]['text'])
+        self.assertIn('<b>拉停通知</b>', b_notices[0]['text'])
+        self.assertIn('<blockquote>', b_notices[0]['text'])
+        self.assertIn('该卡已派单，请先确认跟进，拉停后再确认撤卡', b_notices[0]['text'])
         ident = b_notices[0]['reply_markup'].inline_keyboard[0][0].callback_data.split(':', 1)[1]
 
         # While pending withdraw, backend STRICTLY blocks 完结!
@@ -341,7 +342,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         await group_sync.confirm_pause(u_cf, self.ctx)
         a_wd_receipts = [m for m in self.bot.sent if m['chat_id'] == self.a_gid and '已撤卡' in m.get('text', '')]
         self.assertEqual(len(a_wd_receipts), 1)
-        self.assertEqual(a_wd_receipts[0]['text'], '<b>🔴 已撤卡</b>\n\n撤卡已确认')
+        self.assertEqual(a_wd_receipts[0]['text'], '<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>')
         for b_msg in b_notices2:
             edits = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == b_msg['message_id']]
             self.assertEqual(edits[-1]['reply_markup'].inline_keyboard[0][0].text, '🔴 已撤卡')

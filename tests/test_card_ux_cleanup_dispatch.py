@@ -15,12 +15,12 @@ SLIP = '陈新文 20000 现金 吉林 工商 现金 1969'
 class DispatchSlipParserTests(unittest.TestCase):
     def test_reported_slip_and_variants(self):
         R = group_sync._relay_text
-        want = '<b>🔔 派单通知</b>\n\n吉林 20000'
+        want = '<b>派单通知</b>\n\n地区：吉林\n金额：<b>20000</b>'
         for text in (SLIP, '陈新文，20000，现金，吉林，工商，现金，1969', '陈新文 20000 现金 吉林 工商',
                      '陈新文 20000 吉林 工商 1969', '20000 现金 吉林 工商 现金 1969'):
             self.assertEqual(R(text), want, text)
-        self.assertEqual(R('崔素芬 20000 现金 工商 山西 1946'), '<b>🔔 派单通知</b>\n\n山西 20000')
-        self.assertEqual(R('陈新文 2万 现金 吉林 工商 1969'), '<b>🔔 派单通知</b>\n\n吉林 2万')
+        self.assertEqual(R('崔素芬 20000 现金 工商 山西 1946'), '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
+        self.assertEqual(R('陈新文 2万 现金 吉林 工商 1969'), '<b>派单通知</b>\n\n地区：吉林\n金额：<b>2万</b>')
         # Relay carries only 地区 + 金额, never the original free text.
         out = R(SLIP)
         for leak in ('陈新文', '现金', '工商', '1969', 'A群', 'B群', '同步'):
@@ -42,7 +42,7 @@ class BSlipRelayFlowTests(BReplyRelayTests):
         relays = self._relays()
         self.assertEqual(len(relays), 1)
         self.assertEqual(relays[0]['chat_id'], -1)
-        self.assertEqual(relays[0]['text'], '<b>🔔 派单通知</b>\n\n吉林 20000')
+        self.assertEqual(relays[0]['text'], '<b>派单通知</b>\n\n地区：吉林\n金额：<b>20000</b>')
         self.assertEqual(relays[0]['reply_to_message_id'], card['notice'])
         _, card = await self.card_record()
         self.assertTrue(card.get('dispatched'))

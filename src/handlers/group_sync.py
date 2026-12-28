@@ -199,9 +199,9 @@ async def manage_sync(update, context):
 # Legacy sync_message and sync_card_reply permanently retired for strict isolation.
 
 
-WITHDRAW_SEND_FAILED_TEXT = '撤卡通知发送失败，已保留原状态，请稍后重试。'
+WITHDRAW_SEND_FAILED_TEXT = '撤卡通知发送失败，已保留原状态，请稍后重试'
 WITHDRAW_NUDGE_COOLDOWN = 60  # seconds between manual [🔔 再次提醒] nudges per card
-WITHDRAW_FOLLOWED_TEXT = '<b>🟡 拉停跟进中</b>\n\n等待确认已拉停'
+WITHDRAW_FOLLOWED_TEXT = '<b>拉停跟进中</b>\n\n<blockquote>等待确认已拉停</blockquote>'
 WITHDRAW_COMPLETE_BLOCKED_TOAST = '撤卡确认中，暂不可手动完结'
 
 
@@ -302,7 +302,7 @@ async def _send_pause(context, gid, original_id, expected_pair=None, source_noti
         if previous:
             old = await _read(db, _key(bid, 'pause', previous))
             if old:
-                return ('已收到撤卡确认。' if old['confirmed'] else '撤卡通知已发送，等待撤卡确认。'), True
+                return ('已收到撤卡确认' if old['confirmed'] else '撤卡通知已发送，等待撤卡确认'), True
         card = await _read(db, _key(bid, 'card', gid, original_id))
         card_gid, card_oid = gid, original_id
         if not isinstance(card, dict):
@@ -338,7 +338,7 @@ async def _send_pause(context, gid, original_id, expected_pair=None, source_noti
             except Exception as exc:
                 logger.warning('Pending withdraw button refresh failed (%s): %s', type(exc).__name__, exc)
         _schedule_withdraw_reminder(context.bot, bid, ident)
-        return '🛑 撤卡通知已发送，等待确认；原消息未删除。', True
+        return '🛑 撤卡通知已发送，等待确认；原消息未删除', True
 
 
 def _cancel_withdraw_reminder(bid, ident):
@@ -532,7 +532,7 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
             old = await _read(db, old_key)
             if old:
                 if old.get('confirmed'):
-                    return '该卡已确认撤卡。', True, 'confirmed'
+                    return '该卡已确认撤卡', True, 'confirmed'
                 if pending_correction and not old.get('pending_correction'):
                     old['pending_correction'] = True
                     if correction_uid:
@@ -540,7 +540,7 @@ async def _send_pause_request(context, gid, original_id, expected_pair=None, sou
                     await _write(db, old_key, old)
                     await db.commit()
                 _schedule_withdraw_reminder(context.bot, bid, previous)
-                return '撤卡通知已发送，等待确认撤卡。', True, 'pending'
+                return '撤卡通知已发送，等待确认撤卡', True, 'pending'
         card = await _read(db, _key(bid, 'card', gid, original_id))
         dispatched = _is_dispatched(card)
         summary = _card_summary_line(card)
@@ -644,20 +644,20 @@ async def request_pause_button(update, context):
         return
     if (not _group(update) or not query.message or not query.data
             or getattr(getattr(query.message, 'from_user', None), 'id', None) != context.bot.id):
-        return await _safe_answer_query(query, '仅限本群成员操作。', show_alert=True)
+        return await _safe_answer_query(query, '仅限本群成员操作', show_alert=True)
     try:
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '关联无效。', show_alert=True)
+        return await _safe_answer_query(query, '关联无效', show_alert=True)
     gid = update.effective_chat.id
     try:
         member = await context.bot.get_chat_member(gid, update.effective_user.id)
     except TelegramError:
-        return await _safe_answer_query(query, '无法核实成员身份。', show_alert=True)
+        return await _safe_answer_query(query, '无法核实成员身份', show_alert=True)
     if member.status not in ('member', 'administrator', 'creator') and not (
             member.status == 'restricted' and getattr(member, 'is_member', False)):
-        return await _safe_answer_query(query, '仅限本群成员操作。', show_alert=True)
+        return await _safe_answer_query(query, '仅限本群成员操作', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         card = await _read(db, _key(context.bot.id, 'card', gid, original_id))
     if (isinstance(card, dict) and card.get('arranged')
@@ -721,7 +721,7 @@ async def follow_pause(update, context):
     if not query:
         return
     if not _group(update) or not query.message or not query.data:
-        return await _safe_answer_query(query, '仅限对应群成员确认。', show_alert=True)
+        return await _safe_answer_query(query, '仅限对应群成员确认', show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     ident = query.data.removeprefix('yamfollow:')
     async with asynccontextmanager(get_db)() as db:
@@ -732,7 +732,7 @@ async def follow_pause(update, context):
         if (not request or not pair or request['peer'] != gid
                 or query.message.message_id not in valid_msgs
                 or request['pair'] != pair['id'] or request['source'] != pair['peer']):
-            return await _safe_answer_query(query, '撤卡通知已失效或不属于本群。', show_alert=True)
+            return await _safe_answer_query(query, '撤卡通知已失效或不属于本群', show_alert=True)
         if request.get('confirmed'):
             _cancel_withdraw_reminder(bid, ident)
             await _set_query_markup(query, InlineKeyboardMarkup(
@@ -741,10 +741,10 @@ async def follow_pause(update, context):
         try:
             member = await context.bot.get_chat_member(gid, uid)
         except TelegramError:
-            return await _safe_answer_query(query, '无法核实成员身份，未记录。', show_alert=True)
+            return await _safe_answer_query(query, '无法核实成员身份，未记录', show_alert=True)
         if member.status not in ('member', 'administrator', 'creator') and not (
                 member.status == 'restricted' and getattr(member, 'is_member', False)):
-            return await _safe_answer_query(query, '仅限本群成员确认。', show_alert=True)
+            return await _safe_answer_query(query, '仅限本群成员确认', show_alert=True)
         card = await _read(db, _key(bid, 'card', request['source'], request['original']))
         dispatched = bool(request.get('dispatched') or _is_dispatched(card))
         summary = request.get('card_summary') or _card_summary_line(card)
@@ -813,7 +813,7 @@ async def confirm_pause(update, context):
     if not query:
         return
     if not _group(update) or not query.message or not query.data:
-        return await _safe_answer_query(query, '仅限对应群成员确认。', show_alert=True)
+        return await _safe_answer_query(query, '仅限对应群成员确认', show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     ident = query.data.removeprefix('yampause:')
     async with asynccontextmanager(get_db)() as db:
@@ -824,7 +824,7 @@ async def confirm_pause(update, context):
         if (not request or not pair or request['peer'] != gid
                 or query.message.message_id not in valid_msgs
                 or request['pair'] != pair['id'] or request['source'] != pair['peer']):
-            return await _safe_answer_query(query, '撤卡通知已失效或不属于本群。', show_alert=True)
+            return await _safe_answer_query(query, '撤卡通知已失效或不属于本群', show_alert=True)
         done_markup = InlineKeyboardMarkup([[InlineKeyboardButton(WITHDRAWN_REMARK, callback_data='yamcarddown')]])
         if request['confirmed']:
             _cancel_withdraw_reminder(bid, ident)
@@ -833,10 +833,10 @@ async def confirm_pause(update, context):
         try:
             member = await context.bot.get_chat_member(gid, uid)
         except TelegramError:
-            return await _safe_answer_query(query, '无法核实成员身份，未确认。', show_alert=True)
+            return await _safe_answer_query(query, '无法核实成员身份，未确认', show_alert=True)
         if member.status not in ('member', 'administrator', 'creator') and not (
                 member.status == 'restricted' and getattr(member, 'is_member', False)):
-            return await _safe_answer_query(query, '仅限本群成员确认。', show_alert=True)
+            return await _safe_answer_query(query, '仅限本群成员确认', show_alert=True)
         src_card = await _read(db, _key(bid, 'card', request['source'], request['original']))
         cdata = (src_card.get('data') or {}) if isinstance(src_card, dict) else {}
         feedback = _withdraw_done_html()
@@ -848,7 +848,7 @@ async def confirm_pause(update, context):
             fallback_text=fallback_feedback, parse_mode=HTML,
         ):
             logger.error('Withdraw confirmation %s could not be delivered to A group %s', ident, request['source'])
-            return await _safe_answer_query(query, '反馈未送达，请人工联系或重试。', show_alert=True)
+            return await _safe_answer_query(query, '反馈未送达，请人工联系或重试', show_alert=True)
         _cancel_withdraw_reminder(bid, ident)
         now_ts = time.time()
         request['confirmed'] = True
@@ -1892,14 +1892,14 @@ async def _archive_callback_item(update, context, db):
     try:
         index = int(parts[1])
     except (ValueError, IndexError):
-        await _safe_answer_query(query, '卡资料无效。', show_alert=True)
+        await _safe_answer_query(query, '卡资料无效', show_alert=True)
         return None
     items = await _load_archive(db, bid, gid)
     token = parts[2] if len(parts) > 2 else None
     if token and not (0 <= index < len(items) and _archive_token(items[index]) == token):
         index = next((i for i, x in enumerate(items) if _archive_token(x) == token), -1)
     if index < 0 or index >= len(items):
-        await _safe_answer_query(query, '卡资料已更新，请重新发送「卡资料」。', show_alert=True)
+        await _safe_answer_query(query, '卡资料已更新，请重新发送「卡资料」', show_alert=True)
         return None
     return gid, bid, items, index, chat_id, private
 
@@ -1980,7 +1980,7 @@ async def cancel_archive_delete(update, context):
         gid, bid, items, index, chat_id, private = got
     await _edit_query_text(query, _identity_detail_text(items[index]),
                            _archive_detail_keyboard(index, items[index], private))
-    await _safe_answer_query(query, '已取消删除。')
+    await _safe_answer_query(query, '已取消删除')
 
 
 async def _forget_unused_photo(db, bid, removed, remaining):
@@ -2021,7 +2021,7 @@ async def confirm_archive_delete(update, context):
         query,
         f'<b>已删除「{_h(_identity_label(removed))}」的卡资料。</b>\n\n' + _archive_list_text(remaining),
         _archive_list_keyboard(remaining))
-    await _safe_answer_query(query, '已删除。')
+    await _safe_answer_query(query, '已删除')
 
 
 def _archive_edit_key(bid, gid, uid):
@@ -2540,14 +2540,14 @@ async def _callback_guard(update, context, db, issuance=True):
     """Common checks for card callbacks. Returns (gid, bid, uid) or None after answering."""
     query = update.callback_query
     if not _group(update):
-        await _safe_answer_query(query, '仅限群内操作。', show_alert=True)
+        await _safe_answer_query(query, '仅限群内操作', show_alert=True)
         return None
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     if issuance and _is_b_group(gid):
         await _safe_answer_query(query, A_GROUP_ONLY_TEXT, show_alert=True)
         return None
     if not await is_operator(uid, gid, db):
-        await _safe_answer_query(query, '仅限授权操作人。', show_alert=True)
+        await _safe_answer_query(query, '仅限授权操作人', show_alert=True)
         return None
     return gid, bid, uid
 
@@ -2579,7 +2579,7 @@ async def paika_entry_page(update, context):
             await _remember_picker(db, bid, gid, uid, query.message.message_id, page)
             await db.commit()
     if not items:
-        return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+        return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」', show_alert=True)
     try:
         await query.edit_message_reply_markup(reply_markup=_saved_identity_keyboard(items, page, keys))
     except TelegramError:
@@ -2643,10 +2643,10 @@ async def back_to_paika_entry(update, context):
         index = _cb_index(query) or 0
         items = await _load_archive(db, bid, gid)
         if not items:
-            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」', show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await _safe_answer_query(query, '排卡功能未开启，无法排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启，无法排卡', show_alert=True)
         # Keep an in-progress collection; otherwise make sure direct typing still works.
         pending_key = _key(bid, 'card_pending', gid, uid)
         pending = await _read(db, pending_key)
@@ -2685,7 +2685,7 @@ async def select_saved_identity(update, context):
         index = _cb_index(query)
         items = await _load_archive(db, bid, gid)
         if index is None or index >= len(items):
-            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」', show_alert=True)
         item = items[index]
         panel_id = query.message.message_id if query.message else None
         page = max(0, index) // PAIKA_PAGE_SIZE
@@ -2696,7 +2696,7 @@ async def select_saved_identity(update, context):
             return await _safe_answer_query(query, '该卡今日已在排卡中，无需重复排卡', show_alert=False)
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await _safe_answer_query(query, '排卡功能未开启，无法排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启，无法排卡', show_alert=True)
         pending = await _identity_pending(db, bid, pair, item, item.get('金额') or None)
         photo_ok = await _resolve_photo(db, bid, pending)
         missing = _missing(pending, photo_ok)
@@ -2764,7 +2764,7 @@ async def new_card_entry(update, context):
             gid, bid, uid = ids
             pair = await _active_pair(db, bid, gid)
             if not pair:
-                return await _safe_answer_query(query, '排卡功能未开启，无法排卡。', show_alert=True)
+                return await _safe_answer_query(query, '排卡功能未开启，无法排卡', show_alert=True)
             await _write(db, _key(bid, 'card_pending', gid, uid), {
                 'pair': pair['id'], 'expires': time.time() + CARD_PENDING_TTL,
                 'data': {}, 'has_photo': False, 'amount': None})
@@ -2905,11 +2905,11 @@ async def confirm_saved_identity(update, context):
         gid, bid, uid = ids
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await _safe_answer_query(query, '排卡功能未开启，无法排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启，无法排卡', show_alert=True)
         index = _cb_index(query)
         items = await _load_archive(db, bid, gid)
         if index is None or index >= len(items):
-            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」', show_alert=True)
         item = items[index]
         if await _has_active_arranged_card(db, bid, gid, item) or await _has_active_same_name_bank(db, bid, gid, item):
             return await _safe_answer_query(query, DUPLICATE_ACTIVE_TEXT, show_alert=True)
@@ -2922,7 +2922,7 @@ async def confirm_saved_identity(update, context):
                 return await _safe_answer_query(query, IN_FLIGHT_TEXT, show_alert=True)
             lock = _key(bid, 'card_confirm', gid, query.message.message_id)
             if await _read(db, lock):
-                return await _safe_answer_query(query, '已发起排卡，请勿重复点击。', show_alert=True)
+                return await _safe_answer_query(query, '已发起排卡，请勿重复点击', show_alert=True)
             _REARRANGE_INFLIGHT.add(nb_key)
             try:
                 if await _has_active_same_name_bank(db, bid, gid, item):
@@ -2962,11 +2962,11 @@ async def edit_saved_amount(update, context):
         gid, bid, uid = ids
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await _safe_answer_query(query, '排卡功能未开启，无法排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启，无法排卡', show_alert=True)
         index = _cb_index(query)
         items = await _load_archive(db, bid, gid)
         if index is None or index >= len(items):
-            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」', show_alert=True)
         item = items[index]
         pending = await _identity_pending(db, bid, pair, item, None)
         pending['saved_amount_only'] = True
@@ -3002,11 +3002,11 @@ async def back_from_saved_amount(update, context):
         gid, bid, uid = ids
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await _safe_answer_query(query, '排卡功能未开启，无法排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启，无法排卡', show_alert=True)
         index = _cb_index(query)
         items = await _load_archive(db, bid, gid)
         if index is None or index >= len(items):
-            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」。', show_alert=True)
+            return await _safe_answer_query(query, '卡资料已更新，请重新发送「排卡」', show_alert=True)
         # Replace the saved-card amount-edit pending with the plain 排卡 entry session,
         # so a number typed later cannot generate this saved card.
         await _write(db, _key(bid, 'card_pending', gid, uid), {
@@ -3227,7 +3227,7 @@ async def pending_amount_preset(update, context):
     except IndexError:
         code = ''
     if code not in PENDING_AMOUNT_PRESETS and code != 'other':
-        return await _safe_answer_query(query, '额度无效。', show_alert=True)
+        return await _safe_answer_query(query, '额度无效', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         ids = await _callback_guard(update, context, db)
         if not ids:
@@ -3256,13 +3256,13 @@ async def pending_amount_preset(update, context):
                 pass
             return await _safe_answer_query(query)
         if pending_key in _PENDING_AMOUNT_INFLIGHT:
-            return await _safe_answer_query(query, '正在生成卡片，请勿重复点击。', show_alert=True)
+            return await _safe_answer_query(query, '正在生成卡片，请勿重复点击', show_alert=True)
         _PENDING_AMOUNT_INFLIGHT.add(pending_key)
         try:
             amount = f'{code}万内'
             saved_only = bool(pending.get('saved_amount_only'))
             if saved_only and pending.get('owner_uid') not in (None, uid):
-                return await _safe_answer_query(query, '仅限发起修改额度的操作人。', show_alert=True)
+                return await _safe_answer_query(query, '仅限发起修改额度的操作人', show_alert=True)
             if saved_only and await _has_active_same_name_bank(db, bid, gid, pending.get('data') or {}):
                 await _write(db, pending_key, None)
                 await db.commit()
@@ -3298,8 +3298,8 @@ async def pending_amount_preset(update, context):
                     pending.pop('_key', None)
                     await _write(db, pending_key, pending)
                     await db.commit()
-                    return await _safe_answer_query(query, '卡片发送失败，请稍后重试。', show_alert=True)
-                return await _safe_answer_query(query, f'额度：{amount}')
+                    return await _safe_answer_query(query, '卡片发送失败，请稍后重试', show_alert=True)
+                return await _safe_answer_query(query, f'已改为 {amount}')
             # Still missing something else (e.g. photo removed meanwhile): keep collecting.
             pending.pop('_key', None)
             if saved_only:
@@ -3311,7 +3311,7 @@ async def pending_amount_preset(update, context):
             _remember_missing_prompt(pending, sent)
             await _write(db, pending_key, pending)
             await db.commit()
-            return await _safe_answer_query(query, f'额度：{amount}')
+            return await _safe_answer_query(query, f'已改为 {amount}')
         finally:
             _PENDING_AMOUNT_INFLIGHT.discard(pending_key)
 
@@ -3608,16 +3608,16 @@ async def cancel_card(update, context):
     if not query or not query.message:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作。', show_alert=True)
+        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
         if not await is_operator(uid, gid, db):
-            return await _safe_answer_query(query, '仅限授权操作人。', show_alert=True)
+            return await _safe_answer_query(query, '仅限授权操作人', show_alert=True)
         key, card = await _find_card_by_notice(db, bid, gid, query.message.message_id)
         if not card:
-            return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '排卡中，不能取消排卡。', show_alert=True)
+            return await _safe_answer_query(query, '排卡中，不能取消排卡', show_alert=True)
         if not card.get('cancelled'):
             card['cancelled'] = True
             await _write(db, key, card)
@@ -3798,7 +3798,7 @@ async def show_card_note(update, context):
     if not query or not query.data:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作。', show_alert=True)
+        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
     try:
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
@@ -3910,21 +3910,21 @@ async def edit_card_amount(update, context):
             _, pair_id, original_id = query.data.split(':')
             original_id = int(original_id)
         except (ValueError, AttributeError):
-            return await _safe_answer_query(query, '卡片无效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片无效', show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         card = await _read(db, _key(bid, 'card', gid, original_id))
         if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
-            return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '排卡中，不能修改额度。', show_alert=True)
+            return await _safe_answer_query(query, '排卡中，不能修改额度', show_alert=True)
         if card.get('record_only'):
-            return await _safe_answer_query(query, '已录入，不能修改额度。', show_alert=True)
+            return await _safe_answer_query(query, '已录入，不能修改额度', show_alert=True)
         if card.get('voided'):
-            return await _safe_answer_query(query, '该卡已作废。', show_alert=True)
+            return await _safe_answer_query(query, '该卡已作废', show_alert=True)
         if card.get('cancelled'):
-            return await _safe_answer_query(query, '已取消排卡。', show_alert=True)
+            return await _safe_answer_query(query, '已取消排卡', show_alert=True)
         await _write(db, _amt_edit_key(bid, gid, uid), {
             'pair': pair_id, 'original': original_id, 'notice': card['notice'],
             'expires': time.time() + CARD_PENDING_TTL})
@@ -3954,18 +3954,18 @@ async def record_card_only(update, context):
             _, pair_id, original_id = query.data.split(':')
             original_id = int(original_id)
         except (ValueError, AttributeError):
-            return await _safe_answer_query(query, '卡片无效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片无效', show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         key = _key(bid, 'card', gid, original_id)
         card = await _read(db, key)
         if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
-            return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '排卡中。', show_alert=True)
+            return await _safe_answer_query(query, '排卡中', show_alert=True)
         if card.get('voided'):
-            return await _safe_answer_query(query, '该卡已作废。', show_alert=True)
+            return await _safe_answer_query(query, '该卡已作废', show_alert=True)
         data = dict(card.get('data') or {})
         if not data.get('银行'):
             data['银行'] = _bank_from_branch(data.get('开户行'))
@@ -4196,8 +4196,11 @@ def _relay_text(text: str):
     if not amount:
         return None
     region = _relay_region(text)
-    body = f'{region} {amount}' if region else f'{amount}'
-    return f'<b>🔔 派单通知</b>\n\n{_h(body)}'
+    if region:
+        detail = f'地区：{_h(region)}\n金额：<b>{_h(amount)}</b>'
+    else:
+        detail = f'内容：<b>{_h(amount)}</b>'
+    return f'<b>派单通知</b>\n\n{detail}'
 
 
 # B-group reply `+<amount>` / `＋ <amount>` to a synced card: auto-ledger in A + auto-complete.
@@ -4351,7 +4354,8 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
     # Send check-account notice BEFORE marking card completed!
     notice = card.get('notice') or original_id
     amt_str = _fmt_plus_amount(amount)
-    check_text = f'<b>📢 查账通知</b>\n\n入账 {amt_str}，请核实，水单稍后补发'
+    check_text = (f'<b>查账通知</b>\n\n入账金额：<b>{_h(amt_str)}</b>\n'
+                  '<blockquote>请核实到账，水单稍后补发</blockquote>')
     if not notice:
         check_text += f'\n{_h(_card_ident_line(card.get("data") or {}))}'
     try:
@@ -4632,15 +4636,15 @@ async def _resend_card_context(update, context, db):
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        await _safe_answer_query(query, '卡片无效。', show_alert=True)
+        await _safe_answer_query(query, '卡片无效', show_alert=True)
         return None
     pair = await _active_pair(db, bid, gid)
     if not pair or pair['id'] != pair_id:
-        await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+        await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         return None
     card = await _read(db, _key(bid, 'card', gid, original_id))
     if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
-        await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+        await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         return None
     if _is_withdrawn(card):
         await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
@@ -4676,7 +4680,7 @@ async def cancel_resend_card(update, context):
         _, _, _, pair, original_id, card = got
         await _set_query_markup(query, _card_keyboard(
             pair['id'], original_id, arranged=True, data=card.get('data') or {}))
-    await _safe_answer_query(query, '已取消。')
+    await _safe_answer_query(query, '已取消')
 
 
 async def confirm_resend_card(update, context):
@@ -4693,10 +4697,10 @@ async def confirm_resend_card(update, context):
         restore = _card_keyboard(pair['id'], original_id, arranged=True, data=card.get('data') or {})
         if note is None or getattr(note, 'message_id', None) is None:
             await _set_query_markup(query, restore)
-            return await _safe_answer_query(query, '重发失败。', show_alert=True)
+            return await _safe_answer_query(query, '重发失败', show_alert=True)
         await _record_b_resend(db, bid, gid, pair, original_id, card, note, note_media)
         await _set_query_markup(query, restore)
-    await _safe_answer_query(query, '已重发卡片。')
+    await _safe_answer_query(query, '已重发卡片')
 
 async def _stage_card_withdrawn(db, bid, request, pair, closed_at=None):
     """Stage card withdrawn=True & pending_withdraw=False in the caller's DB transaction (no commit)."""
@@ -5339,7 +5343,7 @@ def _day_amount_text(item) -> str:
     data = item.get('data') or {}
     ident = _h(_card_ident_line(data))
     current = _h(str(data.get('金额') or '未设置').strip() or '未设置')
-    return f'<b>✏️ 修改额度</b>\n{ident}\n当前额度：{current}'
+    return f'<b>✏️ 修改额度</b>\n\n{ident}\n当前额度：{current}'
 
 
 def _day_amount_keyboard(pair_id, original_id):
@@ -5356,26 +5360,26 @@ def _day_confirm_view(pair_id, original_id, item, kind):
     ident = _h(_card_ident_line(item.get('data') or {}))
     status = item.get('status') or _card_status(item, pending_withdraw=bool(item.get('pending_withdraw')))
     if kind == 'prio':
-        text = f'<b>🌟 优先派单</b>\n{ident}\n确认设为优先派单？'
+        text = f'<b>🌟 优先派单</b>\n\n{ident}\n确认设为优先派单？'
         ok_label, no_label, ok, no = '确认优先', '‹ 返回', 'yamdaypriook', 'yamdaypriono'
     elif kind == 'unprio':
-        text = f'<b>🌟 取消优先</b>\n{ident}\n确认取消优先派单？'
+        text = f'<b>🌟 取消优先</b>\n\n{ident}\n确认取消优先派单？'
         ok_label, no_label, ok, no = '确认取消', '‹ 返回', 'yamdayunpriook', 'yamdayunpriono'
     elif kind == 'resend':
-        text = f'<b>📩 重新发送</b>\n{ident}\n确认重新发送这张卡？'
+        text = f'<b>📩 重新发送</b>\n\n{ident}\n确认重新发送这张卡？'
         ok_label, no_label, ok, no = '确认发送', '‹ 返回', 'yamdayresendok', 'yamdayresendno'
     elif kind == 'done':
-        text = f'<b>📄 入金完成</b>\n{ident}\n确认入金完成？本次操作仅完结卡片。'
+        text = f'<b>📄 入金完成</b>\n\n{ident}\n确认入金完成？本次操作仅完结卡片。'
         ok_label, no_label, ok, no = '确认完结', '‹ 返回', 'yamdaydoneok', 'yamdaydoneno'
     elif kind == 'rearr':
-        text = f'<b>🔄 重新排卡</b>\n{ident}\n确认重新排一轮？旧卡与历史账单不变。'
+        text = f'<b>🔄 重新排卡</b>\n\n{ident}\n确认重新排一轮？旧卡与历史账单不变。'
         ok_label, no_label, ok, no = '确认重排', '‹ 返回', 'yamdayrearrok', 'yamdayrearrno'
     else:
         if status == STATUS_DISPATCHED or item.get('dispatched'):
-            text = f'<b>🚨 拉停确认</b>\n{ident}\n该卡已派单，确认通知拉停？'
+            text = f'<b>🚨 拉停确认</b>\n\n{ident}\n该卡已派单，确认通知拉停？'
             ok_label, no_label = '确认拉停', '取消'
         else:
-            text = f'<b>🛑 撤卡确认</b>\n{ident}\n确认撤回这张卡？'
+            text = f'<b>🛑 撤卡确认</b>\n\n{ident}\n确认撤回这张卡？'
             ok_label, no_label = '确认撤卡', '取消'
         ok, no = 'yamdaywdok', 'yamdaywdno'
     markup = InlineKeyboardMarkup([[
@@ -5516,38 +5520,38 @@ async def _withdraw_card_callback(update, context, confirm: bool):
     if not query or not query.data or not query.message:
         return
     if not _group(update) or getattr(getattr(query.message, 'from_user', None), 'id', None) != context.bot.id:
-        return await _safe_answer_query(query, '仅限本群成员操作。', show_alert=True)
+        return await _safe_answer_query(query, '仅限本群成员操作', show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     if _is_b_group(gid):
         return await _safe_answer_query(query, A_GROUP_ONLY_TEXT, show_alert=True)
     try:
         member = await context.bot.get_chat_member(gid, uid)
     except TelegramError:
-        return await _safe_answer_query(query, '无法核实成员身份。', show_alert=True)
+        return await _safe_answer_query(query, '无法核实成员身份', show_alert=True)
     if member.status not in ('member', 'administrator', 'creator') and not (
             member.status == 'restricted' and getattr(member, 'is_member', False)):
-        return await _safe_answer_query(query, '仅限本群成员操作。', show_alert=True)
+        return await _safe_answer_query(query, '仅限本群成员操作', show_alert=True)
     try:
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '卡片无效。', show_alert=True)
+        return await _safe_answer_query(query, '卡片无效', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         key = _key(bid, 'card', gid, original_id)
         card = await _read(db, key)
         if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
-            return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         if not card.get('arranged'):
-            return await _safe_answer_query(query, '该卡片未排。', show_alert=True)
+            return await _safe_answer_query(query, '该卡片未排', show_alert=True)
         if card.get('withdrawn') or (card.get('data') or {}).get('withdrawn'):
             return await _safe_answer_query(query, WITHDRAWN_REMARK)
         if not confirm:
             await _set_query_markup(
                 query, _card_keyboard(pair_id, original_id, arranged=True, data=card.get('data') or {}))
-            return await _safe_answer_query(query, '已取消撤卡。')
+            return await _safe_answer_query(query, '已取消撤卡')
         arranged_markup = _card_keyboard(pair_id, original_id, arranged=True, data=card.get('data') or {})
     # Restore the master card buttons; the card stays active until withdrawal is confirmed.
     await _set_query_markup(query, arranged_markup)
@@ -5605,15 +5609,15 @@ async def _day_callback_card(update, context, db):
         original_id = int(original_id)
         original_id = int(original_id)
     except (ValueError, AttributeError, IndexError):
-        await _safe_answer_query(query, '卡片无效。', show_alert=True)
+        await _safe_answer_query(query, '卡片无效', show_alert=True)
         return None
     pair = await _active_pair(db, bid, gid)
     if not pair or pair['id'] != pair_id:
-        await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+        await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         return None
     card = await _read(db, _key(bid, 'card', gid, original_id))
     if not isinstance(card, dict) or not card.get('arranged'):
-        await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+        await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         return None
     return gid, bid, uid, pair, original_id, card
 
@@ -5636,7 +5640,7 @@ async def edit_day_remark(update, context):
     try:
         sent = await context.bot.send_message(
             chat_id=gid, reply_to_message_id=query.message.message_id, allow_sending_without_reply=True,
-            text=f'<b>修改备注额度</b>\n\n请回复本条消息，发送新的备注额度，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
+            text=f'<b>修改额度</b>\n\n请回复本条消息，发送新的额度，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
         if sent is not None and getattr(sent, 'message_id', None):
             async with asynccontextmanager(get_db)() as db:
@@ -5801,7 +5805,7 @@ async def day_resend_prompt(update, context):
             return await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
         _, _, items = await _arranged_today(db, bid, gid)
         if any(i['original'] == original_id and i.get('pending_withdraw') for i in items):
-            return await _safe_answer_query(query, '该卡撤卡待确认，暂不能重发。', show_alert=True)
+            return await _safe_answer_query(query, '该卡撤卡待确认，暂不能重发', show_alert=True)
         page = await _day_page_of(db, bid, gid, query.message.message_id, items)
         text, markup = await _day_prompt(db, bid, gid, pair, original_id, card, items, page,
                                          query.message.message_id, 'resend')
@@ -5876,7 +5880,7 @@ async def day_withdraw_prompt(update, context):
         _, _, items = await _arranged_today(db, bid, gid)
         if any(i['original'] == original_id and i.get('pending_withdraw') for i in items) \
                 and await _day_origin_panel(db, bid, gid, query.message.message_id):
-            return await _safe_answer_query(query, '该卡撤卡待确认。', show_alert=True)
+            return await _safe_answer_query(query, '该卡撤卡待确认', show_alert=True)
         page = await _day_page_of(db, bid, gid, query.message.message_id, items)
         text, markup = await _day_prompt(db, bid, gid, pair, original_id, card, items, page,
                                          query.message.message_id, 'wd')
@@ -5946,13 +5950,13 @@ async def retry_withdraw(update, context):
             _, pair_id, original_id = query.data.split(':')
             original_id = int(original_id)
         except (ValueError, AttributeError):
-            return await _safe_answer_query(query, '卡片无效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片无效', show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
             return await _safe_answer_query(query, WITHDRAW_SEND_FAILED_TEXT, show_alert=True)
         card = await _read(db, _key(bid, 'card', gid, original_id))
         if not isinstance(card, dict) or not card.get('arranged'):
-            return await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         if _is_closed(card):
             return await _safe_answer_query(query, STATE_CHANGED_TOAST, show_alert=True)
     status, sent, state = await _send_pause_request(context, gid, original_id, expected_pair=pair_id)
@@ -6019,18 +6023,18 @@ async def _master_card_for_query(update, context, db, *, arranged=True):
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        await _safe_answer_query(query, '卡片无效。', show_alert=True)
+        await _safe_answer_query(query, '卡片无效', show_alert=True)
         return None
     pair = await _active_pair(db, bid, gid)
     if not pair or pair['id'] != pair_id:
-        await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+        await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         return None
     card = await _read(db, _key(bid, 'card', gid, original_id))
     if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
-        await _safe_answer_query(query, '卡片关联失效。', show_alert=True)
+        await _safe_answer_query(query, '卡片关联失效', show_alert=True)
         return None
     if arranged and not card.get('arranged'):
-        await _safe_answer_query(query, '该卡片未排。', show_alert=True)
+        await _safe_answer_query(query, '该卡片未排', show_alert=True)
         return None
     return gid, bid, uid, pair, original_id, card
 
@@ -6082,7 +6086,7 @@ async def _master_priority_decide(update, context, confirm):
             return await _safe_answer_query(query, '已设为优先派单')
         await _set_query_markup(query, _card_keyboard(pair['id'], original_id, arranged=True,
                                                       data=card.get('data') or {}))
-    await _safe_answer_query(query, '已取消。')
+    await _safe_answer_query(query, '已取消')
 
 
 async def master_priority_confirm(update, context):
@@ -6112,7 +6116,7 @@ async def master_remark_edit(update, context):
     try:
         sent = await context.bot.send_message(
             chat_id=gid, reply_to_message_id=card['notice'], allow_sending_without_reply=True,
-            text=f'<b>修改备注额度</b>\n\n请回复本条消息，发送新的备注额度，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
+            text=f'<b>修改额度</b>\n\n请回复本条消息，发送新的额度，格式为「X万内」（如 5万内、10万内）。\n当前：{_h(current)}\n30 分钟内有效。', parse_mode=HTML,
             reply_markup=ForceReply(selective=True))
         if sent is not None and getattr(sent, 'message_id', None):
             async with asynccontextmanager(get_db)() as db:
@@ -6373,21 +6377,21 @@ async def day_page(update, context):
     if not query or not query.data or not query.message:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作。', show_alert=True)
+        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     try:
         _, pair_id, page = query.data.split(':')
         page = int(page)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '页面无效。', show_alert=True)
+        return await _safe_answer_query(query, '页面无效', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         if _is_b_group(gid):
             return await _safe_answer_query(query, A_GROUP_ONLY_TEXT, show_alert=True)
         if not await is_operator(uid, gid, db):
-            return await _safe_answer_query(query, '只有授权操作人可以查看当日排卡。', show_alert=True)
+            return await _safe_answer_query(query, '只有授权操作人可以查看当日排卡', show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+            return await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         _, _, items = await _arranged_today(db, bid, gid)
         page = _clamp_page(page, items)
         entries = _day_entries(await _read(db, _day_lists_key(bid, gid)))
@@ -6422,11 +6426,11 @@ async def _day_pair_guard(update, context, db):
     try:
         pair_id = query.data.split(':')[1]
     except (IndexError, AttributeError):
-        await _safe_answer_query(query, '页面无效。', show_alert=True)
+        await _safe_answer_query(query, '页面无效', show_alert=True)
         return None
     pair = await _active_pair(db, bid, gid)
     if not pair or pair['id'] != pair_id:
-        await _safe_answer_query(query, '排卡功能未开启。', show_alert=True)
+        await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
         return None
     return gid, bid, pair
 
@@ -6550,7 +6554,7 @@ async def day_amount_preset(update, context):
     try:
         code = query.data.split(':')[3]
     except (IndexError, AttributeError):
-        return await _safe_answer_query(query, '额度无效。', show_alert=True)
+        return await _safe_answer_query(query, '额度无效', show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         got = await _day_callback_card(update, context, db)
         if not got:
@@ -6570,7 +6574,7 @@ async def day_amount_preset(update, context):
                     chat_id=gid,
                     reply_to_message_id=query.message.message_id,
                     allow_sending_without_reply=True,
-                    text=f'<b>✏️ 自定义额度</b>\n{ident}\n请回复本条输入新额度（如 8 或 8万内）',
+                    text=f'<b>✏️ 自定义额度</b>\n\n{ident}\n请回复本条输入新额度（如 8 或 8万内）',
                     parse_mode=HTML,
                     reply_markup=InlineKeyboardMarkup([[
                         InlineKeyboardButton('‹ 返回', callback_data=f'yamdayamt:{pair["id"]}:{original_id}'),
@@ -6705,13 +6709,14 @@ async def cancel_day_complete(update, context):
 
 def _withdraw_nudge_text(card, dispatched: bool, *, fallback_ident: str = '') -> str:
     if dispatched:
-        title, body = '🚨 拉停提醒', '该卡已派单，请尽快核实能否拉停'
+        title, body = '拉停提醒', '该卡已派单，请尽快核实能否拉停'
     else:
-        title, body = '🛑 撤卡提醒', '请尽快确认撤卡'
+        title, body = '撤卡提醒', '请尽快确认撤卡'
     ident = str(fallback_ident or '').strip()
+    text = f'<b>{title}</b>\n\n<blockquote>{body}</blockquote>'
     if ident:
-        return f'<b>{title}</b>\n{body}\n{_h(ident)}'
-    return f'<b>{title}</b>\n{body}'
+        text += f'\n{_h(ident)}'
+    return text
 
 
 async def day_remind_withdraw(update, context):

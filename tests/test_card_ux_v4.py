@@ -149,7 +149,7 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         u_p, q_p = make_query(self.bot, self.a_gid, 6300, f'yamdaywd:{self.pair_id}:730')
         await group_sync.day_withdraw_prompt(u_p, self.ctx)
         self.assertEqual(q_p.edits[-1]['text'],
-                         '<b>🚨 拉停确认</b>\n张自尧 · 湖北农信 · 尾号 1234\n该卡已派单，确认通知拉停？')
+                         '<b>🚨 拉停确认</b>\n\n张自尧 · 湖北农信 · 尾号 1234\n该卡已派单，确认通知拉停？')
         self.assertEqual(btn_texts(q_p.edits[-1]['reply_markup']), [['确认拉停', '取消']])
 
         # Confirm 拉停
@@ -158,13 +158,13 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
 
         # Peer gets compact 2-line 🚨 拉停通知 + [🟡 确认跟进]
         b_notice = [m for m in self.bot.sent if m['chat_id'] == self.b_gid][0]
-        self.assertEqual(b_notice['text'], '<b>🚨 拉停通知</b>\n\n该卡已派单，请核实能否拉停')
+        self.assertEqual(b_notice['text'], '<b>拉停通知</b>\n\n<blockquote>该卡已派单，请先确认跟进，拉停后再确认撤卡</blockquote>')
         self.assertEqual(btn_texts(b_notice['reply_markup']), [['🟡 确认跟进']])
         ident = b_notice['reply_markup'].inline_keyboard[0][0].callback_data.removeprefix('yamfollow:')
 
         # A receipt is compact 2-line + [🔔 再次提醒]
         a_receipt = [m for m in self.bot.sent if m['chat_id'] == self.a_gid][0]
-        self.assertEqual(a_receipt['text'], '<b>🚨 拉停申请已发送</b>\n\n等待确认')
+        self.assertEqual(a_receipt['text'], '<b>拉停申请已发送</b>\n\n<blockquote>等待确认</blockquote>')
         self.assertEqual(btn_texts(a_receipt['reply_markup']), [['🔔 再次提醒']])
 
         # Card-face buttons RETAIN 🔵 已派单 · 5万内 (not overwritten with 🛑 撤卡待确认)
@@ -176,22 +176,22 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         # Clicking card-face button before follow-up toasts 撤卡申请已发送，等待确认。
         u_t1, q_t1 = make_query(self.bot, self.a_gid, 730, f'yamcardnote:{self.pair_id}:730')
         await group_sync.show_card_note(u_t1, self.ctx)
-        self.assertEqual(q_t1.answers[-1][0], '撤卡申请已发送，等待确认。')
+        self.assertEqual(q_t1.answers[-1][0], '撤卡申请已发送，等待确认')
 
         # Peer clicks [🟡 确认跟进] -> edits peer notice in place to stage 2 AND updates A receipt in place
         u_fl, q_fl = make_query(self.bot, self.b_gid, b_notice['message_id'], f'yamfollow:{ident}')
         await group_sync.follow_pause(u_fl, self.ctx)
-        self.assertEqual(q_fl.edits[-1]['text'], '<b>🟡 拉停跟进中</b>\n\n确认已拉停后再点击确认撤卡')
+        self.assertEqual(q_fl.edits[-1]['text'], '<b>拉停跟进中</b>\n\n<blockquote>已确认跟进，拉停完成后请点击下方确认撤卡</blockquote>')
         self.assertEqual(btn_texts(q_fl.edits[-1]['reply_markup']), [['🔴 已拉停，确认撤卡']])
         a_edited = [e for e in self.bot.edited_texts
                     if e['chat_id'] == self.a_gid and e['message_id'] == a_receipt['message_id']]
-        self.assertEqual(a_edited[-1]['text'], '<b>🟡 拉停跟进中</b>\n\n等待确认已拉停')
+        self.assertEqual(a_edited[-1]['text'], '<b>拉停跟进中</b>\n\n<blockquote>等待确认已拉停</blockquote>')
         self.assertEqual(btn_texts(a_edited[-1]['reply_markup']), [['🔔 再次提醒']])
 
         # Clicking card-face button after follow-up toasts 拉停已跟进，等待确认撤卡。
         u_t2, q_t2 = make_query(self.bot, self.a_gid, 730, f'yamcardnote:{self.pair_id}:730')
         await group_sync.show_card_note(u_t2, self.ctx)
-        self.assertEqual(q_t2.answers[-1][0], '拉停已跟进，等待确认撤卡。')
+        self.assertEqual(q_t2.answers[-1][0], '拉停已跟进，等待确认撤卡')
 
         # 当日排卡 shows （拉停跟进中） and [🔔 撤卡进度]
         async with db_mod.AsyncSessionLocal() as db:
@@ -209,9 +209,9 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         # Final confirm [🔴 已拉停，确认撤卡] -> both groups 🔴 已撤卡, compact 2-line receipt
         u_cf, q_cf = make_query(self.bot, self.b_gid, b_notice['message_id'], f'yampause:{ident}')
         await group_sync.confirm_pause(u_cf, self.ctx)
-        self.assertEqual(q_cf.edits[-1]['text'], '<b>🔴 已撤卡</b>\n\n撤卡已确认')
+        self.assertEqual(q_cf.edits[-1]['text'], '<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>')
         a_done = [m for m in self.bot.sent if m['chat_id'] == self.a_gid and '已撤卡' in m.get('text', '')]
-        self.assertEqual(a_done[-1]['text'], '<b>🔴 已撤卡</b>\n\n撤卡已确认')
+        self.assertEqual(a_done[-1]['text'], '<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>')
         a_ed2 = [e for e in self.bot.edited_markups if e['chat_id'] == self.a_gid and e['message_id'] == 730]
         b_ed2 = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == 830]
         self.assertEqual(btn_texts(a_ed2[-1]['reply_markup']), [['🔴 已撤卡']])
@@ -254,7 +254,7 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         # A-group 查账通知 has NO '+' sign
         check_msgs = [m for m in self.bot.sent if m['chat_id'] == self.a_gid and '查账通知' in m.get('text', '')]
         self.assertEqual(len(check_msgs), 1)
-        self.assertEqual(check_msgs[0]['text'], '<b>📢 查账通知</b>\n\n入账 20000，请核实，水单稍后补发')
+        self.assertEqual(check_msgs[0]['text'], '<b>查账通知</b>\n\n入账金额：<b>20000</b>\n<blockquote>请核实到账，水单稍后补发</blockquote>')
         self.assertNotIn('+', check_msgs[0]['text'])
         _assert_clean_copy(self, check_msgs[0]['text'])
 
@@ -271,8 +271,8 @@ def test_dispatched_card_face_toast_says_waiting_deposit():
 
 def test_notification_titles_separated_by_blank_line():
     from src.handlers import card_ux, group_sync
-    assert group_sync._relay_text('山西 23800') == '<b>🔔 派单通知</b>\n\n山西 23800'
-    assert card_ux.withdraw_notice_html() == '<b>🛑 撤卡通知</b>\n\n请求撤卡，确认撤卡请点击确认'
-    assert card_ux.withdraw_notice_html(dispatched=True) == '<b>🚨 拉停通知</b>\n\n该卡已派单，请核实能否拉停'
-    assert card_ux.withdraw_notice_html(dispatched=True, followed_up=True) == '<b>🟡 拉停跟进中</b>\n\n确认已拉停后再点击确认撤卡'
-    assert card_ux.withdraw_done_html() == '<b>🔴 已撤卡</b>\n\n撤卡已确认'
+    assert group_sync._relay_text('山西 23800') == '<b>派单通知</b>\n\n地区：山西\n金额：<b>23800</b>'
+    assert card_ux.withdraw_notice_html() == '<b>撤卡通知</b>\n\n<blockquote>请求撤卡，请核实后点击下方确认</blockquote>'
+    assert card_ux.withdraw_notice_html(dispatched=True) == '<b>拉停通知</b>\n\n<blockquote>该卡已派单，请先确认跟进，拉停后再确认撤卡</blockquote>'
+    assert card_ux.withdraw_notice_html(dispatched=True, followed_up=True) == '<b>拉停跟进中</b>\n\n<blockquote>已确认跟进，拉停完成后请点击下方确认撤卡</blockquote>'
+    assert card_ux.withdraw_done_html() == '<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>'

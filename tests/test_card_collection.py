@@ -1183,21 +1183,21 @@ class BReplyRelayTests(ClosedLoopTests):
 
     def _relays(self):
         return [c.kwargs for c in self.bot.send_message.call_args_list
-                if str(c.kwargs.get('text', '')).startswith('<b>🔔 派单通知</b>\n\n')]
+                if str(c.kwargs.get('text', '')).startswith('<b>派单通知</b>\n\n')]
 
     def test_relay_extraction(self):
         R = group_sync._relay_text
-        self.assertEqual(R('崔素芬 20000 现金 工商 山西 1946'), '<b>🔔 派单通知</b>\n\n山西 20000')
-        self.assertEqual(R('已派单 山西 20000'), '<b>🔔 派单通知</b>\n\n山西 20000')
-        self.assertEqual(R('山西 20000'), '<b>🔔 派单通知</b>\n\n山西 20000')
-        self.assertEqual(R('南京 2.5万'), '<b>🔔 派单通知</b>\n\n南京 2.5万')
-        self.assertEqual(R('襄阳市 10万'), '<b>🔔 派单通知</b>\n\n襄阳 10万')
+        self.assertEqual(R('崔素芬 20000 现金 工商 山西 1946'), '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
+        self.assertEqual(R('已派单 山西 20000'), '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
+        self.assertEqual(R('山西 20000'), '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
+        self.assertEqual(R('南京 2.5万'), '<b>派单通知</b>\n\n地区：南京\n金额：<b>2.5万</b>')
+        self.assertEqual(R('襄阳市 10万'), '<b>派单通知</b>\n\n地区：襄阳\n金额：<b>10万</b>')
         self.assertIsNone(R('山西省 金额2万'))
         self.assertIsNone(R('已收 35000 现金 1946'))
-        self.assertEqual(R('派单35000'), '<b>🔔 派单通知</b>\n\n35000')
+        self.assertEqual(R('派单35000'), '<b>派单通知</b>\n\n内容：<b>35000</b>')
         for s in ('先别派 50000', '尾号 12345'):
             self.assertIsNone(R(s), s)
-        self.assertEqual(R('3万内'), '<b>🔔 派单通知</b>\n\n3万内')
+        self.assertEqual(R('3万内'), '<b>派单通知</b>\n\n内容：<b>3万内</b>')
         for s in ('收到 谢谢', '山西 1946', '6222021234567890123', '100000', '13800138000', '2000'):
             self.assertIsNone(R(s), s)
         self.assertIsNone(group_sync._relay_region('吉林银行 20000'))
@@ -1210,12 +1210,12 @@ class BReplyRelayTests(ClosedLoopTests):
         relays = self._relays()
         self.assertEqual(len(relays), 1)
         self.assertEqual(relays[0]['chat_id'], -1)
-        self.assertEqual(relays[0]['text'], '<b>🔔 派单通知</b>\n\n山西 20000')
+        self.assertEqual(relays[0]['text'], '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
         self.assertEqual(relays[0]['reply_to_message_id'], card['notice'])
 
     async def test_b_reply_wan_with_region(self):
         original_id, card = await self._arranged()
-        for text, want in (('南京 2.5万', '<b>🔔 派单通知</b>\n\n南京 2.5万'), ('襄阳市 10万', '<b>🔔 派单通知</b>\n\n襄阳 10万')):
+        for text, want in (('南京 2.5万', '<b>派单通知</b>\n\n地区：南京\n金额：<b>2.5万</b>'), ('襄阳市 10万', '<b>派单通知</b>\n\n地区：襄阳\n金额：<b>10万</b>')):
             self.bot.send_message.reset_mock()
             await self._b_reply(text, card['note'])
             self.assertEqual([r['text'] for r in self._relays()], [want])
@@ -1223,7 +1223,7 @@ class BReplyRelayTests(ClosedLoopTests):
     async def test_b_reply_amount_only(self):
         original_id, card = await self._arranged()
         await self._b_reply('派单35000', card['note'])
-        self.assertEqual([r['text'] for r in self._relays()], ['<b>🔔 派单通知</b>\n\n35000'])
+        self.assertEqual([r['text'] for r in self._relays()], ['<b>派单通知</b>\n\n内容：<b>35000</b>'])
 
     async def test_b_reply_without_amount_not_relayed(self):
         original_id, card = await self._arranged()
@@ -1682,7 +1682,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         original_id, card = await self._arranged_card()
         day_id = await self._show_day()
         sent = await self._start_edit(card, original_id, day_id)
-        self.assertTrue(any('发送新的备注额度' in s for s in sent), sent)
+        self.assertTrue(any('发送新的额度' in s for s in sent), sent)
         self.bot.edit_message_caption = AsyncMock()
         self.bot.edit_message_text = AsyncMock()
         self.bot.edit_message_reply_markup = AsyncMock()
@@ -2000,7 +2000,7 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         await group_sync.relay_b_card_reply(self.update(m, gid=-2), self.ctx)
         sent = [c.kwargs for c in self.bot.send_message.call_args_list if c.kwargs.get('chat_id') == -1]
         self.assertEqual(len(sent), 1, sent)
-        self.assertEqual(sent[0]['text'], '<b>🔔 派单通知</b>\n\n山西 20000')
+        self.assertEqual(sent[0]['text'], '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
         self.assertEqual(sent[0]['reply_to_message_id'], card['notice'])
 
     def _b_notices(self):
@@ -2048,9 +2048,9 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         notices = self._b_notices()
         self.assertEqual(len(notices), 1, notices)
         self.assertEqual(notices[0]['reply_to_message_id'], card['note'])
-        self.assertEqual(notices[0]['text'], '<b>🛑 撤卡通知</b>\n\n请求撤卡，确认撤卡请点击确认')
+        self.assertEqual(notices[0]['text'], '<b>撤卡通知</b>\n\n<blockquote>请求撤卡，请核实后点击下方确认</blockquote>')
         a_notices = [c.kwargs for c in self.bot.send_message.call_args_list
-                     if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '<b>🛑 撤卡申请已发送</b>\n\n等待确认']
+                     if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '<b>撤卡申请已发送</b>\n\n<blockquote>等待确认</blockquote>']
         self.assertEqual(len(a_notices), 1, self.bot.send_message.call_args_list)
         self.assertEqual(a_notices[0]['reply_to_message_id'], card['notice'])
         btn = notices[0]['reply_markup'].inline_keyboard[0][0]
@@ -2072,10 +2072,10 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         bq = await self._b_confirm_pending()
         bq.edit_message_text.assert_awaited()
         bc = bq.edit_message_text.call_args
-        self.assertEqual(bc.args[0] if bc.args else bc.kwargs.get('text'), '<b>🔴 已撤卡</b>\n\n撤卡已确认')
+        self.assertEqual(bc.args[0] if bc.args else bc.kwargs.get('text'), '<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>')
         self.assertEqual(bc.kwargs['reply_markup'].inline_keyboard[0][0].text, '🔴 已撤卡')
         feedback = [c.kwargs for c in self.bot.send_message.call_args_list
-                    if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '<b>🔴 已撤卡</b>\n\n撤卡已确认']
+                    if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '<b>已撤卡</b>\n\n<blockquote>撤卡已确认</blockquote>']
         feedback += [c.kwargs for c in self.bot.send_message.call_args_list
                      if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '🔴 张三 · 工商银行 已撤卡']
         self.assertTrue(feedback, (self.bot.edit_message_text.call_args_list, self.bot.send_message.call_args_list))
@@ -2096,9 +2096,9 @@ class DailyCardInteractiveTests(WithdrawConfirmPromptTests):
         notices = self._b_notices()
         self.assertEqual(len(notices), 1, notices)
         self.assertEqual(notices[0]['reply_to_message_id'], card['note'])
-        self.assertEqual(notices[0]['text'], '<b>🛑 撤卡通知</b>\n\n请求撤卡，确认撤卡请点击确认')
+        self.assertEqual(notices[0]['text'], '<b>撤卡通知</b>\n\n<blockquote>请求撤卡，请核实后点击下方确认</blockquote>')
         a_notices = [c.kwargs for c in self.bot.send_message.call_args_list
-                     if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '<b>🛑 撤卡申请已发送</b>\n\n等待确认']
+                     if c.kwargs.get('chat_id') == -1 and c.kwargs.get('text') == '<b>撤卡申请已发送</b>\n\n<blockquote>等待确认</blockquote>']
         self.assertEqual(len(a_notices), 1, self.bot.send_message.call_args_list)
         self.assertEqual(a_notices[0]['reply_to_message_id'], card['notice'])
         self.assertEqual(notices[0]['reply_markup'].inline_keyboard[0][0].text, '✅ 确认撤卡')
@@ -2726,7 +2726,7 @@ class HtmlTypographyEscapeTests(unittest.TestCase):
 
         relay = group_sync._relay_text('山西 20000')
         escaped = group_sync._h('<b>&')
-        self.assertEqual(relay, '<b>🔔 派单通知</b>\n\n山西 20000')
+        self.assertEqual(relay, '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
         self.assertEqual(escaped, '&lt;b&gt;&amp;')
 
     def test_card_body_stays_plain_four_lines(self):
@@ -2777,7 +2777,7 @@ class ResendAndMultiCopyRelayTests(WithdrawRemarkTests):
         restored = [[b.text for b in row] for row in
                     q.edit_message_reply_markup.call_args.kwargs['reply_markup'].inline_keyboard]
         self.assertEqual(restored, [['⌛ 排卡中 · 5万内']])
-        self.assertEqual(q.answer.call_args.args[0], '已取消。')
+        self.assertEqual(q.answer.call_args.args[0], '已取消')
         q.edit_message_text.assert_not_called()
         q.edit_message_caption.assert_not_called()
 
@@ -2811,9 +2811,9 @@ class ResendAndMultiCopyRelayTests(WithdrawRemarkTests):
         await self._b_reply_on('山西 20000', old_note)
         await self._b_reply_on('南京 2.5万', new_note)
         relays = [c.kwargs for c in self.bot.send_message.call_args_list
-                  if str(c.kwargs.get('text', '')).startswith('<b>🔔 派单通知</b>\n\n')]
+                  if str(c.kwargs.get('text', '')).startswith('<b>派单通知</b>\n\n')]
         self.assertEqual([r['text'] for r in relays],
-                         ['<b>🔔 派单通知</b>\n\n山西 20000', '<b>🔔 派单通知</b>\n\n南京 2.5万'])
+                         ['<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>', '<b>派单通知</b>\n\n地区：南京\n金额：<b>2.5万</b>'])
         self.assertTrue(all(r['chat_id'] == -1 and r['reply_to_message_id'] == card['notice'] for r in relays))
 
     async def _b_reply_on(self, text, reply_id):
@@ -3149,7 +3149,7 @@ class UnifiedCardActionsTests(DailyResendTests):
             await group_sync.relay_b_card_reply(self.update(m, gid=-2), self.ctx)
             sent = [c.kwargs for c in self.bot.send_message.call_args_list if c.kwargs.get('chat_id') == -1]
             self.assertEqual(len(sent), 1, (note, sent))
-            self.assertEqual(sent[0]['text'], '<b>🔔 派单通知</b>\n\n山西 20000')
+            self.assertEqual(sent[0]['text'], '<b>派单通知</b>\n\n地区：山西\n金额：<b>20000</b>')
             self.assertEqual(sent[0]['reply_to_message_id'], card['notice'])
 
     async def test_new_day_callbacks_blocked_in_b_group(self):
@@ -3280,7 +3280,7 @@ class DayPanelAndPresetTests(UnifiedCardActionsTests):
         upd, q = self.cb(f"yamdayamt:{pid}:{original_id}", day_id, media=False)
         await group_sync.day_amount_menu(upd, self.ctx)
         kw = self._kw(q)
-        self.assertEqual(kw['text'], '<b>✏️ 修改额度</b>\n张三 · 工行 · 尾号 0123\n当前额度：5万内')
+        self.assertEqual(kw['text'], '<b>✏️ 修改额度</b>\n\n张三 · 工行 · 尾号 0123\n当前额度：5万内')
         self.assertEqual(self._rows_of(q), [['1万内', '3万内'], ['5万内', '10万内'], ['✏️ 自定义', '‹ 返回']])
 
         self.bot.edit_message_reply_markup.reset_mock()
