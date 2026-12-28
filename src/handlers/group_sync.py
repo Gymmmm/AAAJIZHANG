@@ -39,6 +39,7 @@ from .card_ux import (
     is_withdrawn as _is_withdrawn_state,
     is_completed as _is_completed,
     is_dispatched as _is_dispatched,
+    is_received as _is_received,
     is_closed as _is_closed,
     card_status as _card_status,
     status_badge as _status_badge,
@@ -3809,6 +3810,10 @@ async def show_card_note(update, context):
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
             return await _safe_answer_query(query, _CARD_STATUS_TOAST_FALLBACK)
+        # Receiving side clicking an unreceived arranged card marks it as taken (one-way, silent).
+        if await _chat_is_b_side(db, bid, gid, pair):
+            if await _mark_card_received(context.bot, db, bid, pair['peer'], gid, pair['id'], original_id):
+                return await _safe_answer_query(query, RECEIVED_TOAST, show_alert=False)
         toast = await _card_face_toast(db, bid, gid, pair, original_id)
     await _safe_answer_query(query, toast, show_alert=False)
 
@@ -4355,7 +4360,7 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
     notice = card.get('notice') or original_id
     amt_str = _fmt_plus_amount(amount)
     check_text = (f'<b>查账通知</b>\n\n入账金额：<b>{_h(amt_str)}</b>\n'
-                  '<blockquote>请核实到账，水单稍后补发</blockquote>')
+                  '<blockquote>请核实到账</blockquote>')
     if not notice:
         check_text += f'\n{_h(_card_ident_line(card.get("data") or {}))}'
     try:
@@ -4387,21 +4392,47 @@ _DISPATCH_TABLE_SQL = (
     'b_chat_id TEXT NOT NULL, b_message_id INTEGER NOT NULL, card_id INTEGER NOT NULL, '
     'created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (b_chat_id, b_message_id))'
 )
+# Columns added for the A-side dispatch acknowledgement (reply 1 to the B dispatch message).
+_DISPATCH_TABLE_NEW_COLUMNS = (
+    ('a_chat_id', 'TEXT'),
+    ('a_notice_message_id', 'INTEGER'),
+    ('acked', 'INTEGER NOT NULL DEFAULT 0'),
+)
 DISPATCH_NOTIFIED_TEXT = '✅ 已通知派单'
 
 
-async def _record_dispatch_message(db, b_chat_id, b_message_id, card_id):
+async def _ensure_dispatch_table(db):
+    """Create sync_dispatch_messages and add the acknowledgement columns to an existing table."""
     from sqlalchemy import text as _sql
     await db.execute(_sql(_DISPATCH_TABLE_SQL))
+    cols = {row[1] for row in (await db.execute(_sql('PRAGMA table_info(sync_dispatch_messages)'))).all()}
+    for name, decl in _DISPATCH_TABLE_NEW_COLUMNS:
+        if name not in cols:
+            try:
+                await db.execute(_sql(f'ALTER TABLE sync_dispatch_messages ADD COLUMN {name} {decl}'))
+            except Exception as exc:  # concurrent migration already added it
+                if 'duplicate column' not in str(exc).lower():
+                    raise
+
+
+async def _record_dispatch_message(db, b_chat_id, b_message_id, card_id,
+                                   a_chat_id=None, a_notice_message_id=None):
+    from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
     await db.execute(_sql(
-        'INSERT OR REPLACE INTO sync_dispatch_messages (b_chat_id, b_message_id, card_id) '
-        'VALUES (:c, :m, :k)'), {'c': str(b_chat_id), 'm': int(b_message_id), 'k': int(card_id)})
+        'INSERT OR REPLACE INTO sync_dispatch_messages '
+        '(b_chat_id, b_message_id, card_id, a_chat_id, a_notice_message_id, acked) '
+        'VALUES (:c, :m, :k, :a, :n, 0)'), {
+            'c': str(b_chat_id), 'm': int(b_message_id), 'k': int(card_id),
+            'a': None if a_chat_id is None else str(a_chat_id),
+            'n': None if a_notice_message_id is None else int(a_notice_message_id),
+        })
 
 
 async def _dispatch_message_card(db, b_chat_id, b_message_id):
     """card_id (A-group original card message id) for a recorded B-group dispatch message, else None."""
     from sqlalchemy import text as _sql
-    await db.execute(_sql(_DISPATCH_TABLE_SQL))
+    await _ensure_dispatch_table(db)
     row = (await db.execute(_sql(
         'SELECT card_id FROM sync_dispatch_messages WHERE b_chat_id = :c AND b_message_id = :m'
     ), {'c': str(b_chat_id), 'm': int(b_message_id)})).first()
@@ -4503,13 +4534,15 @@ async def relay_b_card_reply(update, context):
             return
         notice = card.get('notice') or original_id
         try:
-            await context.bot.send_message(
+            a_notice_msg = await context.bot.send_message(
                 chat_id=a_gid, text=relay, reply_to_message_id=notice,
                 allow_sending_without_reply=True, parse_mode=HTML)
         except TelegramError:
             return
         await _write(db, receipt, {'id': pair['id']})
-        await _record_dispatch_message(db, gid, msg.message_id, original_id)
+        await _record_dispatch_message(
+            db, gid, msg.message_id, original_id, a_chat_id=a_gid,
+            a_notice_message_id=getattr(a_notice_msg, 'message_id', None))
         changed_card = False
         if not _is_dispatched(card) or (card.get('data') or {}).get('优先'):
             data = dict(card.get('data') or {})
@@ -4918,6 +4951,7 @@ async def _arranged_today(db, bid, gid, now=None):
             'withdrawn': withdrawn,
             'completed': completed,
             'dispatched': dispatched,
+            'received': bool(_is_received(card)),
             'pending_withdraw': pending_w,
             'withdraw_followed_up': bool(pending_w and original_id in followed_wd),
             'status': status,
@@ -5042,7 +5076,10 @@ def _day_card_line(item) -> str:
         if amt:
             parts.append(amt)
         return f'{icon} ' + ' · '.join(parts)
-    icon = '🔵' if (status == STATUS_DISPATCHED or item.get('dispatched')) else '⏳'
+    if status == STATUS_DISPATCHED or item.get('dispatched'):
+        icon = '🔵'
+    else:
+        icon = '🟢' if item.get('received') else '⚪'
     parts = [name]
     if short_bank:
         parts.append(short_bank)
@@ -7096,3 +7133,213 @@ async def handle_private_card_archive(update, context) -> bool:
         if _query.Z_AMOUNT_RE.match(msg.text) or text.lower().lstrip('/') == 'h0':
             return False
     return await collect_private_archive(update, context)
+
+
+# ---------- B-side card reception (⚪ 已排卡 -> 🟢 排卡中) and A-side dispatch acknowledgement ----------
+
+RECEPTION_EMOJIS = frozenset({'❤', '👍', '👌'})
+RECEIVED_TOAST = '已标记接卡'
+ACK_REPLY_TEXT = '1'
+ACK_BARE_MAX_AGE = 12 * 3600
+
+
+def _norm_emoji(value) -> str:
+    return str(value or '').replace('\ufe0f', '')
+
+
+def _added_ack_reaction(reaction_update) -> bool:
+    """True if a ❤ / 👍 / 👌 emoji was newly added (removals and other emoji ignored)."""
+    def emojis(items):
+        return {_norm_emoji(getattr(r, 'emoji', None)) for r in (items or []) if getattr(r, 'emoji', None)}
+    added = emojis(getattr(reaction_update, 'new_reaction', None)) - emojis(getattr(reaction_update, 'old_reaction', None))
+    return bool(added & RECEPTION_EMOJIS)
+
+
+async def _reception_blocked(db, bid, a_gid, pair_id, card) -> bool:
+    """Card cannot be marked received: not arranged, already dispatched/received, closed, pending 撤卡, cut."""
+    if not isinstance(card, dict) or not card.get('arranged'):
+        return True
+    if card.get('voided') or _is_withdrawn_state(card) or _is_completed(card):
+        return True
+    if _is_dispatched(card) or _is_received(card):
+        return True
+    if card.get('expired_cut'):
+        return True
+    data = card.get('data') or {}
+    if data.get('pending_withdraw') or card.get('pending_withdraw'):
+        return True
+    try:
+        if await _card_withdraw_pending(db, bid, a_gid, pair_id, card.get('_original')):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _mark_card_received(bot, db, bid, a_gid, b_gid, pair_id, original_id) -> bool:
+    """One-way, idempotent: mark the arranged card received and refresh A + B buttons only."""
+    card_key = _key(bid, 'card', a_gid, original_id)
+    card = await _read(db, card_key)
+    if not isinstance(card, dict) or card.get('id') != pair_id:
+        return False
+    probe = dict(card)
+    probe['_original'] = original_id
+    if await _reception_blocked(db, bid, a_gid, pair_id, probe):
+        return False
+    data = dict(card.get('data') or {})
+    data['received'] = True
+    card['data'] = data
+    card['received'] = True
+    card['received_at'] = card.get('received_at') or time.time()
+    await _write(db, card_key, card)
+    await db.commit()
+    await _refresh_all_card_buttons(bot, a_gid, b_gid, card.get('id') or pair_id, original_id, card)
+    try:
+        await _refresh_day_lists(bot, db, bid, a_gid)
+    except Exception as exc:
+        logger.info('Day list refresh after reception skipped (%s)', type(exc).__name__)
+    return True
+
+
+async def _b_card_for_message(db, bid, b_gid, pair, message_id):
+    """(a_gid, original_id, card) if message_id is a synced card copy in the B group, else None."""
+    mapped = await _read(db, _key(bid, 'msg', b_gid, message_id))
+    if not isinstance(mapped, dict) or mapped.get('id') != pair['id'] or mapped.get('peer') != pair['peer']:
+        return None
+    a_gid, original_id = pair['peer'], mapped.get('message')
+    if original_id is None:
+        return None
+    card = await _read(db, _key(bid, 'card', a_gid, original_id))
+    if not isinstance(card, dict) or card.get('id') != pair['id']:
+        return None
+    if message_id not in _b_note_ids(card):
+        return None
+    return a_gid, int(original_id), card
+
+
+async def _chat_is_b_side(db, bid, gid, pair) -> bool:
+    """B side = the peer of the group that owns the card records."""
+    if gid == CARD_B_GROUP_ID:
+        return True
+    if gid == CARD_A_GROUP_ID:
+        return False
+    owner = await _card_owner_gid(db, bid, gid)
+    return owner != gid and owner == pair.get('peer')
+
+
+async def _dispatch_card_active(db, bid, a_gid, card_id) -> bool:
+    card = await _read(db, _key(bid, 'card', a_gid, card_id))
+    if not isinstance(card, dict):
+        return False
+    if card.get('voided') or _is_withdrawn_state(card) or _is_completed(card) or card.get('expired_cut'):
+        return False
+    return True
+
+
+async def _ack_dispatch(db, context, b_chat_id, b_message_id) -> bool:
+    """Atomically claim the dispatch and reply literal '1' to the B dispatch message."""
+    from sqlalchemy import text as _sql
+    res = await db.execute(_sql(
+        'UPDATE sync_dispatch_messages SET acked = 1 '
+        'WHERE b_chat_id = :c AND b_message_id = :m AND acked = 0'
+    ), {'c': str(b_chat_id), 'm': int(b_message_id)})
+    if res.rowcount != 1:
+        await db.rollback()
+        return False
+    await db.commit()
+    try:
+        await context.bot.send_message(
+            chat_id=int(b_chat_id), text=ACK_REPLY_TEXT,
+            reply_to_message_id=int(b_message_id), allow_sending_without_reply=True)
+    except TelegramError as exc:
+        logger.warning('Dispatch acknowledgement reply failed (%s)', type(exc).__name__)
+    return True
+
+
+async def _ack_by_notice(db, context, a_chat_id, notice_message_id) -> bool:
+    from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
+    row = (await db.execute(_sql(
+        'SELECT b_chat_id, b_message_id, card_id FROM sync_dispatch_messages '
+        'WHERE a_chat_id = :a AND a_notice_message_id = :n AND acked = 0'
+    ), {'a': str(a_chat_id), 'n': int(notice_message_id)})).first()
+    if not row:
+        return False
+    return await _ack_dispatch(db, context, row[0], row[1])
+
+
+async def _ack_latest(db, context, a_chat_id) -> bool:
+    """Bare '1': most recent un-acked dispatch in this chat, current business day and last 12h, card active."""
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
+    now = datetime.now(timezone.utc)
+    start, _ = _business_window(now)
+    floor = max(start.astimezone(timezone.utc), now - timedelta(seconds=ACK_BARE_MAX_AGE))
+    floor_s = floor.strftime('%Y-%m-%d %H:%M:%S')
+    rows = (await db.execute(_sql(
+        'SELECT b_chat_id, b_message_id, card_id FROM sync_dispatch_messages '
+        'WHERE a_chat_id = :a AND acked = 0 AND created_at >= :f '
+        'ORDER BY created_at DESC, b_message_id DESC'
+    ), {'a': str(a_chat_id), 'f': floor_s})).all()
+    pair = await _active_pair(db, context.bot.id, a_chat_id)
+    if not pair:
+        return False
+    for b_chat_id, b_message_id, card_id in rows:
+        if str(b_chat_id) != str(pair['peer']):
+            continue
+        if not await _dispatch_card_active(db, context.bot.id, a_chat_id, card_id):
+            continue
+        return await _ack_dispatch(db, context, b_chat_id, b_message_id)
+    return False
+
+
+async def handle_dispatch_ack_text(update, context):
+    """A-side '1' (bare, or replying to a 派单通知) -> reply '1' under the B dispatch message. Never relays text."""
+    from telegram.ext import ApplicationHandlerStop
+    msg = update.effective_message
+    chat = update.effective_chat
+    if not msg or not chat or chat.type not in ('group', 'supergroup'):
+        return
+    if (msg.text or '').strip() != '1':
+        return
+    user = update.effective_user
+    if user is not None and user.is_bot:
+        return
+    gid, bid = chat.id, context.bot.id
+    async with asynccontextmanager(get_db)() as db:
+        pair = await _active_pair(db, bid, gid)
+        if not pair or await _chat_is_b_side(db, bid, gid, pair):
+            return
+        replied = getattr(msg, 'reply_to_message', None)
+        if replied is not None:
+            matched = await _ack_by_notice(db, context, gid, replied.message_id)
+        else:
+            matched = await _ack_latest(db, context, gid)
+    if matched:
+        raise ApplicationHandlerStop
+
+
+async def handle_message_reaction(update, context):
+    """Reactions: B-side ❤/👍/👌 on a synced card marks it received; A-side reaction on 派单通知 acks it."""
+    mr = getattr(update, 'message_reaction', None)
+    if mr is None or not mr.chat or mr.chat.type not in ('group', 'supergroup'):
+        return
+    user = getattr(mr, 'user', None)
+    if user is not None and getattr(user, 'is_bot', False):
+        return
+    if not _added_ack_reaction(mr):
+        return
+    gid, bid, mid = mr.chat.id, context.bot.id, mr.message_id
+    async with asynccontextmanager(get_db)() as db:
+        pair = await _active_pair(db, bid, gid)
+        if not pair:
+            return
+        if await _chat_is_b_side(db, bid, gid, pair):
+            found = await _b_card_for_message(db, bid, gid, pair, mid)
+            if not found:
+                return
+            a_gid, original_id, _card = found
+            await _mark_card_received(context.bot, db, bid, a_gid, gid, pair['id'], original_id)
+            return
+        await _ack_by_notice(db, context, gid, mid)

@@ -9,6 +9,7 @@ from telegram.ext import (
     CommandHandler,
     CallbackQueryHandler,
     MessageHandler,
+    MessageReactionHandler,
     filters,
     ContextTypes
 )
@@ -285,6 +286,11 @@ class AccountingBot:
         application.add_handler(CallbackQueryHandler(group_sync.card_withdrawn_noop, pattern=r'^yamcarddown$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_completed_noop, pattern=r'^yamcarddone$'))
         application.add_handler(CallbackQueryHandler(group_sync.card_voided_noop, pattern=r'^yamcardvoid$'))
+        # A-side dispatch acknowledgement: bare '1' or '1' replying to a 派单通知.
+        application.add_handler(MessageHandler(
+            filters.ChatType.GROUPS & filters.Regex(r'^\s*1\s*$'),
+            group_sync.handle_dispatch_ack_text), group=-6)
+        application.add_handler(MessageReactionHandler(group_sync.handle_message_reaction))
         # Card info collection after 排卡
         application.add_handler(MessageHandler(
             filters.ChatType.GROUPS & (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,
@@ -418,7 +424,7 @@ class AccountingBot:
 
         # 运行机器人
         logger.info("Starting bot...")
-        self.application.run_polling(allowed_updates=["message", "edited_message", "callback_query"])
+        self.application.run_polling(allowed_updates=["message", "edited_message", "callback_query", "message_reaction"])
 
 
 def main():

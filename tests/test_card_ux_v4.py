@@ -57,8 +57,8 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<b>📋 当日排卡</b>', body)
         self.assertIn(' 19:00 至 ', body)
         self.assertIn('⏳ 排卡中 2　🔵 已派单 1', body)
-        self.assertIn('⏳ 张三 · 工行 · 🌟 5万内', body)
-        self.assertIn('⏳ 李四 · 农行 · 🌟 优先', body)
+        self.assertIn('⚪ 张三 · 工行 · 🌟 5万内', body)
+        self.assertIn('⚪ 李四 · 农行 · 🌟 优先', body)
         self.assertIn('🔵 王五 · 建行 · 10万内', body)
         self.assertIn('已结束　2', body)
         self.assertIn('🔴 赵六 · 招行 · 3万内', body)
@@ -113,11 +113,11 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         await group_sync.day_amount_preset(u_set, self.ctx)
         self.assertEqual(q_set.answers[-1][0], '已改为 3万内')
         self.assertIn('<b>📋 当日排卡</b>', q_set.edits[-1]['text'])
-        self.assertIn('⏳ 张三 · 工行 · 3万内', q_set.edits[-1]['text'])
+        self.assertIn('⚪ 张三 · 工行 · 3万内', q_set.edits[-1]['text'])
         a_ed = [e for e in self.bot.edited_markups if e['chat_id'] == self.a_gid and e['message_id'] == 710]
         b_ed = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == 810]
-        self.assertEqual(btn_texts(a_ed[-1]['reply_markup']), [['⌛ 排卡中 · 3万内']])
-        self.assertEqual(btn_texts(b_ed[-1]['reply_markup']), [['⌛ 排卡中 · 3万内']])
+        self.assertEqual(btn_texts(a_ed[-1]['reply_markup']), [['⚪ 已排卡 · 3万内']])
+        self.assertEqual(btn_texts(b_ed[-1]['reply_markup']), [['⚪ 已排卡 · 3万内']])
 
     async def test_v4_manual_complete_flow_and_silent_terminal_buttons(self):
         await self._seed_card(oid=720, name='王五', bank='招商银行', amount='10万内',
@@ -254,7 +254,7 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         # A-group 查账通知 has NO '+' sign
         check_msgs = [m for m in self.bot.sent if m['chat_id'] == self.a_gid and '查账通知' in m.get('text', '')]
         self.assertEqual(len(check_msgs), 1)
-        self.assertEqual(check_msgs[0]['text'], '<b>查账通知</b>\n\n入账金额：<b>20000</b>\n<blockquote>请核实到账，水单稍后补发</blockquote>')
+        self.assertEqual(check_msgs[0]['text'], '<b>查账通知</b>\n\n入账金额：<b>20000</b>\n<blockquote>请核实到账</blockquote>')
         self.assertNotIn('+', check_msgs[0]['text'])
         _assert_clean_copy(self, check_msgs[0]['text'])
 

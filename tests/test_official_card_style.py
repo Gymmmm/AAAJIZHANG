@@ -35,7 +35,7 @@ def test_check_account_notice_template_source():
     src = inspect.getsource(group_sync._b_plus_ledger)
     assert '<b>查账通知</b>' in src
     assert '入账金额：<b>' in src
-    assert '<blockquote>请核实到账，水单稍后补发</blockquote>' in src
+    assert '<blockquote>请核实到账</blockquote>' in src
     assert '<code>' not in src
     assert '📢' not in src
 

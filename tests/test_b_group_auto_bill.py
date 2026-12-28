@@ -27,6 +27,14 @@ def btn_texts(markup):
     return [[b.text for b in row] for row in markup.inline_keyboard]
 
 
+def reply_target(rec):
+    """Replied-to message id; PTB 21 passes reply_text replies as reply_parameters."""
+    if rec.get('reply_to_message_id') is not None:
+        return rec.get('reply_to_message_id')
+    rp = rec.get('reply_parameters')
+    return getattr(rp, 'message_id', None) if rp is not None else None
+
+
 class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = create_async_engine('sqlite+aiosqlite:///:memory:')
@@ -162,7 +170,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(notices), 1)
             self.assertEqual(notices[0]['reply_to_message_id'], oid)
             amt = '32000.5' if '32000.5' in text else '32000'
-            self.assertEqual(notices[0]['text'], f'<b>查账通知</b>\n\n入账金额：<b>{amt}</b>\n<blockquote>请核实到账，水单稍后补发</blockquote>')
+            self.assertEqual(notices[0]['text'], f'<b>查账通知</b>\n\n入账金额：<b>{amt}</b>\n<blockquote>请核实到账</blockquote>')
             self.assertNotIn('+', notices[0]['text'])
             self.assertFalse(any('派单通知' in t for t in a))
         async with self.sessions() as db:
@@ -177,7 +185,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
         edits = [c for c in self.bot.edit_message_text.await_args_list if c.kwargs.get('message_id') == 4444]
         self.assertTrue(edits)
         # +amount does NOT auto-complete; card remains online in 当日排卡
-        self.assertIn('⏳ 张自尧', edits[-1].kwargs.get('text', ''))
+        self.assertIn('⚪ 张自尧', edits[-1].kwargs.get('text', ''))
         self.assertNotIn('🟣', edits[-1].kwargs.get('text', ''))
 
     # (b)
@@ -265,7 +273,7 @@ class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
 
     def feedback(self, reply_to):
         return [s for s in self.sent if s.get('chat_id') == B and s.get('text') == '✅ 已通知派单'
-                and s.get('reply_to_message_id') == reply_to]
+                and reply_target(s) == reply_to]
 
     async def test_dispatch_confirms_to_b_and_records_mapping(self):
         await self.seed()
@@ -306,10 +314,10 @@ class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
         notices = [s for s in self.sent if s.get('chat_id') == A and '查账通知' in (s.get('text') or '')]
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]['reply_to_message_id'], 771)
-        self.assertEqual(notices[0]['text'], '<b>查账通知</b>\n\n入账金额：<b>23800</b>\n<blockquote>请核实到账，水单稍后补发</blockquote>')
+        self.assertEqual(notices[0]['text'], '<b>查账通知</b>\n\n入账金额：<b>23800</b>\n<blockquote>请核实到账</blockquote>')
         ack = [s for s in self.sent if s.get('chat_id') == B and s.get('text') == '✅ 已通知查账']
         self.assertEqual(len(ack), 1, self.sent)
-        self.assertEqual(ack[0].get('reply_to_message_id'), 6202)
+        self.assertEqual(reply_target(ack[0]), 6202)
         self.assertFalse((await self.card()).get('completed'))
         # Reply to an unrelated B message is still ignored.
         await self.send(B, '+100', reply_to=6999, mid=6203)

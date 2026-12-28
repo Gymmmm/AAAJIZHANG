@@ -145,6 +145,13 @@ def is_dispatched(card) -> bool:
     return bool(card.get('dispatched') or (card.get('data') or {}).get('dispatched'))
 
 
+def is_received(card) -> bool:
+    """True once the arranged card was marked as taken by the receiving side."""
+    if not isinstance(card, dict):
+        return False
+    return bool(card.get('received') or (card.get('data') or {}).get('received'))
+
+
 def is_closed(card) -> bool:
     return is_withdrawn(card) or is_completed(card)
 
@@ -233,8 +240,10 @@ def card_status_left_label(
         return COMPLETED_REMARK
     if dispatched or data.get('dispatched'):
         label = '🔵 已派单'
+    elif data.get('received'):
+        label = '🟢 排卡中'
     else:
-        label = '⌛ 排卡中'
+        label = '⚪ 已排卡'
     if data.get('优先') and not card_remark_button_label(data):
         return f'🌟 {label}'
     return label
@@ -313,6 +322,8 @@ def card_status_toast(card, *, pending_withdraw: bool = False, followed_up: bool
     if not isinstance(card, dict):
         return CARD_STATUS_TOAST_FALLBACK
     status = card_status(card, pending_withdraw=pending_withdraw)
+    if status == STATUS_ARRANGED and not is_received(card):
+        return '已排卡，等待接卡'
     if status == STATUS_WITHDRAW_PENDING:
         return '拉停已跟进，等待确认撤卡' if followed_up else '撤卡申请已发送，等待确认'
     return CARD_STATUS_TOASTS.get(status, CARD_STATUS_TOAST_FALLBACK)
