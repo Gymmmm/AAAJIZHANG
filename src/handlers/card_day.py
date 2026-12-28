@@ -1,9 +1,6 @@
 """Business window, joined card state and daily list ordering."""
 import json
-from sqlalchemy import select
-from ..models import SystemConfig
 from ..utils.day_cut import DEFAULT_DAY_CUT_HOUR
-from .card_common import _key, _read
 from .card_fields import _name_bank_key
 from .card_state import (
     STATUS_ARRANGED,
@@ -14,6 +11,7 @@ from .card_state import (
     is_withdrawn as _is_withdrawn_state,
     resolve_status,
 )
+from .card_store import _key, _read, config_row, config_rows, first_key
 
 
 async def _card_arranged_ts(db, bid, gid, original_id, card):
@@ -24,8 +22,7 @@ async def _card_arranged_ts(db, bid, gid, original_id, card):
             return float(ts)
         except (TypeError, ValueError):
             pass
-    link = await db.scalar(select(SystemConfig).where(
-        SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+    link = await config_row(db, _key(bid, 'msg', gid, original_id))
     return _db_utc_epoch(link.created_at) if link is not None else None
 
 
@@ -79,15 +76,13 @@ def _business_window(now=None):
 
 async def _card_owner_gid(db, bid, gid):
     """A group that owns the card records of this chat (the chat itself, or its paired source group)."""
-    own = (await db.scalars(select(SystemConfig.key).where(
-        SystemConfig.key.startswith(_key(bid, 'card', gid) + ':', autoescape=True)).limit(1))).first()
+    own = await first_key(db, _key(bid, 'card', gid) + ':')
     if own:
         return gid
     pair = await _read(db, _key(bid, 'pair', gid))
     peer = pair.get('peer') if isinstance(pair, dict) else None
     if peer is not None:
-        other = (await db.scalars(select(SystemConfig.key).where(
-            SystemConfig.key.startswith(_key(bid, 'card', peer) + ':', autoescape=True)).limit(1))).first()
+        other = await first_key(db, _key(bid, 'card', peer) + ':')
         if other:
             return peer
     return gid
@@ -135,13 +130,11 @@ async def _arranged_today(db, bid, gid, now=None):
     start, end = _business_window(now)
     lo, hi = start.timestamp(), end.timestamp()
     prefix = _key(bid, 'card', gid) + ':'
-    rows = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    rows = await config_rows(db, prefix)
     confirmed = set()
     pending_wd = set()
     followed_wd = set()
-    pauses = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
+    pauses = await config_rows(db, _key(bid, 'pause') + ':')
     for row in pauses:
         try:
             req = json.loads(row.value) if row.value else None
@@ -176,8 +169,7 @@ async def _arranged_today(db, bid, gid, now=None):
             continue
         ts = card.get('arranged_at')
         if not ts:
-            link = await db.scalar(select(SystemConfig).where(
-                SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+            link = await config_row(db, _key(bid, 'msg', gid, original_id))
             ts = _db_utc_epoch(link.created_at) if link is not None else None
         if not ts:
             continue

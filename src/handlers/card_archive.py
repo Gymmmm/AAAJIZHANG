@@ -3,30 +3,32 @@ import json
 import re
 import time
 from contextlib import asynccontextmanager
-from sqlalchemy import select
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
-from ..models import SystemConfig, get_db
+from . import card_messages as messages
+from ..models import get_db
+from .card_buttons import (
+    _archive_detail_keyboard,
+    _archive_list_keyboard,
+    _archive_list_text,
+    _archive_token,
+    _identity_label,
+    _input_cancel_keyboard,
+    archive_arrange_keyboard,
+    delete_keyboard,
+)
 from .card_common import (
-    ADMIN_ONLY_TEXT,
-    A_GROUP_ONLY_TEXT,
     CARD_A_GROUP_ID,
     CARD_B_GROUP_ID,
     CARD_PENDING_GRACE,
     CARD_PENDING_TTL,
-    PRIVATE_ARRANGE_TEXT,
     _active_pair,
     _callback_guard,
     _edit_query_text,
     _group,
-    _input_cancel_keyboard,
     _is_b_group,
     _is_private,
     _is_withdrawn,
-    _key,
-    _read,
     _safe_answer_query,
-    _write,
 )
 from .card_day import _arranged_today, _business_window, _db_utc_epoch
 from .card_face import _identity_summary_text, _set_query_markup
@@ -46,13 +48,10 @@ from .card_fields import (
     _resolve_photo,
     _save_id_photo,
 )
+from .card_messages import ADMIN_ONLY_TEXT, A_GROUP_ONLY_TEXT, PRIVATE_ARRANGE_TEXT
 from .card_state import STATUS_ARRANGED, is_completed as _is_completed
-from .card_ux import (
-    HTML,
-    archive_status_dot as _archive_status_dot,
-    h as _h,
-    short_bank_name as _short_bank_name,
-)
+from .card_store import _key, _read, _write, config_row, config_rows, exact_key, first_key
+from .card_ux import HTML, h as _h
 from .operator import is_bot_admin, is_operator
 
 
@@ -62,8 +61,7 @@ _ARCHIVE_CMD_RE = re.compile(r'^(?:/卡资料(?:@\w+)?|卡资料|查看卡资料
 async def _resolve_a_group_id(db, bid):
     """A group whose 卡资料 archive is shared with admin private chats."""
     prefix = _key(bid, 'pair') + ':'
-    rows = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    rows = await config_rows(db, prefix)
     members = {}
     for row in rows:
         try:
@@ -88,11 +86,9 @@ async def _resolve_a_group_id(db, bid):
     with_data = []
     for gid in candidates:
         for kind in ('card', 'card_archive'):
-            found = await db.scalar(select(SystemConfig.key).where(
-                SystemConfig.key.startswith(_key(bid, kind, gid) + ':', autoescape=True)).limit(1))
+            found = await first_key(db, _key(bid, kind, gid) + ':')
             if found is None and kind == 'card_archive':
-                found = await db.scalar(select(SystemConfig.key).where(
-                    SystemConfig.key == _key(bid, kind, gid)).limit(1))
+                found = await exact_key(db, _key(bid, kind, gid))
             if found is not None:
                 with_data.append(gid)
                 break
@@ -131,7 +127,7 @@ async def _archive_scope(update, context, db, callback=False):
         await msg.reply_text(A_GROUP_ONLY_TEXT)
         return None
     if not await is_operator(uid, gid, db):
-        await msg.reply_text('<b>无法查看卡资料</b>\n只有授权操作人可以查看卡资料。', parse_mode=HTML)
+        await msg.reply_text(messages.ARCHIVE_DENIED, parse_mode=HTML)
         return None
     return gid, gid, bid, uid, False
 
@@ -162,8 +158,7 @@ async def _load_archive(db, bid, gid):
     items = [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
     known = {_identity_id(x) for x in items}
     prefix = _key(bid, 'card', gid) + ':'
-    rows = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    rows = await config_rows(db, prefix)
     legacy = []
     for row in rows:
         try:
@@ -195,11 +190,6 @@ def _archive_deleted_key(bid, gid):
     return _key(bid, 'card_archive_del', gid)
 
 
-def _archive_token(item) -> str:
-    import hashlib
-    return hashlib.sha256(_identity_id(item).encode()).hexdigest()[:10]
-
-
 async def _archive_card(db, bid, gid, data, pending):
     try:
         items = await _load_archive(db, bid, gid)
@@ -223,81 +213,6 @@ async def _archive_card(db, bid, gid, data, pending):
         await db.commit()
     except Exception:
         pass
-
-
-ARCHIVE_PAGE_SIZE = 8
-
-
-def _identity_label(item, *, short_bank: bool = False) -> str:
-    '''Button label: name plus bank; bank from 银行 or extracted from 开户行. Never card tail digits.'''
-    item = item or {}
-    name = (item.get('姓名') or '').strip()
-    bank = _card_bank(item)
-    if short_bank and bank:
-        bank = _short_bank_name(bank)
-    if name and bank:
-        return f'{name}（{bank}）'
-    return name or bank or '未命名'
-
-
-def _archive_pages(items) -> int:
-    return max(1, (len(items) + ARCHIVE_PAGE_SIZE - 1) // ARCHIVE_PAGE_SIZE)
-
-
-def _archive_clamp_page(page, items) -> int:
-    try:
-        page = int(page)
-    except (TypeError, ValueError):
-        page = 0
-    return max(0, min(page, _archive_pages(items) - 1))
-
-
-def _archive_list_keyboard(items, status_map=None, page=0):
-    status_map = status_map or {}
-    page = _archive_clamp_page(page, items)
-    pages = _archive_pages(items)
-    lo = page * ARCHIVE_PAGE_SIZE
-    rows = []
-    for i, x in enumerate(items[lo:lo + ARCHIVE_PAGE_SIZE], lo):
-        dot = _archive_status_dot(status_map.get(i, ''))
-        suffix = f' {dot}' if dot else ''
-        label = f'{i + 1}. {_identity_label(x, short_bank=True)}{suffix}'
-        rows.append([InlineKeyboardButton(label, callback_data=f'yamcardview:{i}')])
-    if pages > 1:
-        nav = []
-        if page > 0:
-            nav.append(InlineKeyboardButton('‹ 上页', callback_data=f'yamcardlist:{page - 1}'))
-        nav.append(InlineKeyboardButton(f'{page + 1}/{pages}', callback_data='yamcardnoop'))
-        if page + 1 < pages:
-            nav.append(InlineKeyboardButton('下页 ›', callback_data=f'yamcardlist:{page + 1}'))
-        rows.append(nav)
-    rows.append([
-        InlineKeyboardButton('➕ 新增', callback_data='yamcardnew'),
-        InlineKeyboardButton('收起', callback_data='yamcardarchiveclose'),
-    ])
-    return InlineKeyboardMarkup(rows)
-
-
-def _archive_list_text(items) -> str:
-    return f'<b>📚 卡资料</b>（共 {len(items)} 条）'
-
-
-def _archive_detail_keyboard(index, item, private=False, online_status=None):
-    if online_status:
-        return InlineKeyboardMarkup([[
-            InlineKeyboardButton('‹ 返回列表', callback_data='yamcardlist'),
-        ]])
-    token = _archive_token(item)
-    first = [InlineKeyboardButton('✏️ 修改', callback_data=f'yamcardmod:{index}:{token}')]
-    if not private:
-        first.insert(0, InlineKeyboardButton('💳 立即排卡', callback_data=f'yamcardarrnow:{index}:{token}'))
-    return InlineKeyboardMarkup([
-        first,
-        [
-            InlineKeyboardButton('🗑 删除', callback_data=f'yamcarddel:{index}:{token}'),
-            InlineKeyboardButton('‹ 返回列表', callback_data='yamcardlist'),
-        ],
-    ])
 
 
 def _identity_detail_text(item, *, online_status=None, private=False) -> str:
@@ -367,7 +282,7 @@ async def view_card_archive(update, context):
     try:
         index = int(query.data.split(':')[1])
     except (ValueError, IndexError):
-        return await _safe_answer_query(query, '卡资料无效', show_alert=True)
+        return await _safe_answer_query(query, messages.INVALID_ARCHIVE, show_alert=True)
     async with asynccontextmanager(get_db)() as db:
         scope = await _archive_scope(update, context, db, callback=True)
         if not scope:
@@ -375,7 +290,7 @@ async def view_card_archive(update, context):
         chat_id, gid, bid, uid, private = scope
         items = await _load_archive(db, bid, gid)
         if index < 0 or index >= len(items):
-            return await _safe_answer_query(query, '卡资料已更新，请重新打开', show_alert=True)
+            return await _safe_answer_query(query, messages.REOPEN_ARCHIVE, show_alert=True)
         status_map = await _archive_online_status_map(db, bid, gid, items)
         online_status = status_map.get(index)
     try:
@@ -400,14 +315,14 @@ async def _archive_callback_item(update, context, db):
     try:
         index = int(parts[1])
     except (ValueError, IndexError):
-        await _safe_answer_query(query, '卡资料无效', show_alert=True)
+        await _safe_answer_query(query, messages.INVALID_ARCHIVE, show_alert=True)
         return None
     items = await _load_archive(db, bid, gid)
     token = parts[2] if len(parts) > 2 else None
     if token and not (0 <= index < len(items) and _archive_token(items[index]) == token):
         index = next((i for i, x in enumerate(items) if _archive_token(x) == token), -1)
     if index < 0 or index >= len(items):
-        await _safe_answer_query(query, '卡资料已更新，请重新发送「卡资料」', show_alert=True)
+        await _safe_answer_query(query, messages.RESTART_ARCHIVE, show_alert=True)
         return None
     return gid, bid, items, index, chat_id, private
 
@@ -461,12 +376,9 @@ async def delete_archive_prompt(update, context):
         gid, bid, items, index, chat_id, private = got
     item = items[index]
     token = _archive_token(item)
-    markup = InlineKeyboardMarkup([[
-        InlineKeyboardButton('✅ 确认', callback_data=f'yamcarddelok:{index}:{token}'),
-        InlineKeyboardButton('❌ 取消', callback_data=f'yamcarddelno:{index}:{token}'),
-    ]])
+    markup = delete_keyboard(index, token)
     await _edit_query_text(query, f'<b>确认删除</b>\n\n确认删除「{_h(_identity_label(item))}」的卡资料？', markup)
-    await _safe_answer_query(query, '确认删除？')
+    await _safe_answer_query(query, messages.CONFIRM_DELETE)
 
 
 async def cancel_archive_delete(update, context):
@@ -481,7 +393,7 @@ async def cancel_archive_delete(update, context):
         gid, bid, items, index, chat_id, private = got
     await _edit_query_text(query, _identity_detail_text(items[index]),
                            _archive_detail_keyboard(index, items[index], private))
-    await _safe_answer_query(query, '已取消删除')
+    await _safe_answer_query(query, messages.DELETE_CANCELLED)
 
 
 async def _forget_unused_photo(db, bid, removed, remaining):
@@ -522,7 +434,7 @@ async def confirm_archive_delete(update, context):
         query,
         f'<b>已删除「{_h(_identity_label(removed))}」的卡资料。</b>\n\n' + _archive_list_text(remaining),
         _archive_list_keyboard(remaining))
-    await _safe_answer_query(query, '已删除')
+    await _safe_answer_query(query, messages.DELETED)
 
 
 def _archive_edit_key(bid, gid, uid):
@@ -543,8 +455,7 @@ async def _has_active_same_name_bank(db, bid, gid, item) -> bool:
     start, end = _business_window()
     lo, hi = start.timestamp(), end.timestamp()
     confirmed = set()
-    pauses = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
+    pauses = await config_rows(db, _key(bid, 'pause') + ':')
     for row in pauses:
         try:
             req = json.loads(row.value) if row.value else None
@@ -558,8 +469,7 @@ async def _has_active_same_name_bank(db, bid, gid, item) -> bool:
                 if isinstance(mapped, dict):
                     confirmed.add(mapped.get('message'))
     prefix = _key(bid, 'card', gid) + ':'
-    rows = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    rows = await config_rows(db, prefix)
     for row in rows:
         try:
             card = json.loads(row.value) if row.value else None
@@ -575,8 +485,7 @@ async def _has_active_same_name_bank(db, bid, gid, item) -> bool:
             continue
         ts = card.get('arranged_at')
         if not ts:
-            link = await db.scalar(select(SystemConfig).where(
-                SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+            link = await config_row(db, _key(bid, 'msg', gid, original_id))
             ts = _db_utc_epoch(link.created_at) if link is not None else None
         if not ts or not (lo <= ts < hi):
             continue
@@ -594,8 +503,7 @@ async def _has_active_arranged_card(db, bid, gid, item) -> bool:
     if not target_ident and not target_digits:
         return False
     confirmed = set()
-    pauses = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(_key(bid, 'pause') + ':', autoescape=True)))).all()
+    pauses = await config_rows(db, _key(bid, 'pause') + ':')
     for row in pauses:
         try:
             req = json.loads(row.value) if row.value else None
@@ -609,8 +517,7 @@ async def _has_active_arranged_card(db, bid, gid, item) -> bool:
                 if isinstance(mapped, dict):
                     confirmed.add(mapped.get('message'))
     prefix = _key(bid, 'card', gid) + ':'
-    rows = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    rows = await config_rows(db, prefix)
     for row in rows:
         try:
             card = json.loads(row.value) if row.value else None
@@ -630,8 +537,7 @@ async def _has_active_arranged_card(db, bid, gid, item) -> bool:
         # online, so the profile can be re-arranged (会重排) in the new business day.
         ts = card.get('arranged_at')
         if not ts:
-            link = await db.scalar(select(SystemConfig).where(
-                SystemConfig.key == _key(bid, 'msg', gid, original_id)))
+            link = await config_row(db, _key(bid, 'msg', gid, original_id))
             ts = _db_utc_epoch(link.created_at) if link is not None else None
         if not ts or not (lo <= ts < hi):
             continue
@@ -658,7 +564,7 @@ async def cancel_archive_input(update, context):
         await context.bot.delete_message(chat_id=chat_id, message_id=query.message.message_id)
     except TelegramError:
         await _set_query_markup(query, None)
-    await _safe_answer_query(query, '已取消')
+    await _safe_answer_query(query, messages.CANCELLED)
 
 
 async def arrange_archive_now(update, context):
@@ -676,14 +582,11 @@ async def arrange_archive_now(update, context):
             return
         gid, bid, items, index, chat_id, private = got
         if await _has_active_arranged_card(db, bid, gid, items[index]):
-            return await _safe_answer_query(query, '该卡在线中，请先完结或撤卡', show_alert=True)
+            return await _safe_answer_query(query, messages.ARCHIVE_ACTIVE, show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair:
-            return await _safe_answer_query(query, '排卡功能未开启，无法排卡', show_alert=True)
-    markup = InlineKeyboardMarkup([[
-        InlineKeyboardButton('✅ 确认排卡', callback_data=f'yamcardok:{index}'),
-        InlineKeyboardButton('❌ 取消', callback_data=f'yamcardview:{index}'),
-    ]])
+            return await _safe_answer_query(query, messages.ARRANGE_UNAVAILABLE, show_alert=True)
+    markup = archive_arrange_keyboard(index)
     await _edit_query_text(query, _identity_summary_text(items[index]), markup)
     await _safe_answer_query(query)
 
@@ -751,7 +654,7 @@ async def _apply_archive_edit(db, context, msg, bid, gid, uid, edit_key, edit) -
     if old is None:
         await _write(db, edit_key, None)
         await db.commit()
-        await msg.reply_text('<b>该卡资料已不存在</b>\n请重新打开「卡资料」。', parse_mode=HTML)
+        await msg.reply_text(messages.ARCHIVE_NOT_FOUND, parse_mode=HTML)
         return True
     if await _has_active_arranged_card(db, bid, gid, old):
         await _write(db, edit_key, None)

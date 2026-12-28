@@ -1,19 +1,13 @@
 """Daily list rendering, action pickers and open panel refresh."""
 from contextlib import asynccontextmanager
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from . import card_messages as messages
 from ..models import get_db
 from .card_amount import _edit_notice_full
-from .card_common import (
-    A_GROUP_ONLY_TEXT,
-    _active_pair,
-    _group,
-    _is_b_group,
-    _key,
-    _read,
-    _write,
-)
+from .card_common import _active_pair, _group, _is_b_group
 from .card_day import _arranged_today, _business_window
 from .card_fields import _card_bank
+from .card_messages import A_GROUP_ONLY_TEXT
 from .card_state import (
     STATUS_ARRANGED,
     STATUS_COMPLETED,
@@ -25,6 +19,7 @@ from .card_state import (
     is_dispatched as _is_dispatched,
     is_withdrawn as _is_withdrawn_state,
 )
+from .card_store import _key, _read, _write
 from .card_ux import (
     HTML,
     card_ident_line as _card_ident_line,
@@ -562,7 +557,7 @@ async def show_arranged_today(update, context):
         if _is_b_group(gid):
             return await msg.reply_text(A_GROUP_ONLY_TEXT)
         if not await is_operator(uid, gid, db):
-            return await msg.reply_text('<b>无法查看当日排卡</b>\n只有授权操作人可以查看当日排卡。', parse_mode=HTML)
+            return await msg.reply_text(messages.DAY_DENIED, parse_mode=HTML)
         start, end, items = await _arranged_today(db, bid, gid)
         pair = await _active_pair(db, bid, gid)
         markup = _day_list_keyboard(pair['id'], items, 0) if pair else None

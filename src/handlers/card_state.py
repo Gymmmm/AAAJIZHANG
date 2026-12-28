@@ -54,3 +54,59 @@ def resolve_status(*, withdrawn, completed, pending, dispatched, voided=False) -
     if dispatched:
         return STATUS_DISPATCHED
     return STATUS_ARRANGED
+
+
+def mark_dispatched(card, now):
+    """Preserve the first dispatch time even when a later reply clears priority."""
+    data = dict(card.get('data') or {})
+    data['dispatched'] = True
+    data.pop('优先', None)
+    card['data'] = data
+    card['dispatched'] = True
+    card['dispatched_at'] = card.get('dispatched_at') or now
+
+
+def mark_completed(card, now):
+    card['data'] = dict(card.get('data') or {}, completed=True)
+    card['completed'] = True
+    card['closed_at'] = now
+
+
+def set_pending_withdraw(card, pending):
+    data = dict(card.get('data') or {})
+    if pending:
+        data['pending_withdraw'] = card['pending_withdraw'] = True
+    else:
+        data.pop('pending_withdraw', None)
+        card.pop('pending_withdraw', None)
+    card['data'] = data
+
+
+def mark_withdrawn(card, now, *, clear_pending=True):
+    data = dict(card.get('data') or {})
+    data['withdrawn'] = card['withdrawn'] = True
+    if clear_pending:
+        data['pending_withdraw'] = card['pending_withdraw'] = False
+    card['data'] = data
+    card['closed_at'] = now
+
+
+def mark_expired(card):
+    set_pending_withdraw(card, False)
+    card['expired_cut'] = True
+
+
+def mark_voided(card):
+    card['voided'] = True
+
+
+def mark_arranged(card, note_id, note_media, now):
+    card['arranged'] = True
+    card['record_only'] = False
+    card['note'] = note_id
+    notes = [n for n in (card.get('notes') or []) if n]
+    if note_id not in notes:
+        notes.append(note_id)
+    card['notes'] = notes
+    card['arranged_at'] = now
+    card['note_media'] = note_media

@@ -2,24 +2,17 @@
 import json
 import time
 from contextlib import asynccontextmanager
-from sqlalchemy import select
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
-from ..models import SystemConfig, get_db
-from .card_amount import _clear_amount_edits
+from . import card_messages as messages
+from ..models import get_db
 from .card_archive import _archive_card, _has_active_same_name_bank
-from .card_collect import _paika_cancel_keyboard
+from .card_buttons import _paika_cancel_keyboard, arranging_keyboard
 from .card_common import (
     CARD_PENDING_TTL,
-    DUPLICATE_ACTIVE_TEXT,
-    IN_FLIGHT_TEXT,
     _active_pair,
     _callback_guard,
     _group,
-    _key,
-    _read,
     _safe_answer_query,
-    _write,
     logger,
 )
 from .card_face import (
@@ -33,8 +26,11 @@ from .card_face import (
     _voided_card_keyboard,
 )
 from .card_fields import _bank_from_branch, _save_id_photo
+from .card_messages import DUPLICATE_ACTIVE_TEXT, IN_FLIGHT_TEXT
 from .card_panel import _refresh_day_lists
-from .card_ux import ARRANGE_NOTICE_TEXT, ARRANGING_LABEL, STATE_CHANGED_TOAST
+from .card_state import mark_arranged, mark_voided
+from .card_store import _clear_amount_edits, _key, _read, _write, config_rows
+from .card_ux import ARRANGE_NOTICE_TEXT, STATE_CHANGED_TOAST
 from .operator import is_operator
 
 
@@ -47,26 +43,26 @@ async def arrange_card_prompt(update, context):
     if not query or not query.data or not query.message:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
+        return await _safe_answer_query(query, messages.GROUP_ONLY, show_alert=True)
     try:
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '卡片无效', show_alert=True)
+        return await _safe_answer_query(query, messages.INVALID_CARD, show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
         if not await is_operator(uid, gid, db):
-            return await _safe_answer_query(query, '仅限授权操作人', show_alert=True)
+            return await _safe_answer_query(query, messages.OPERATOR_ONLY, show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
+            return await _safe_answer_query(query, messages.ARRANGE_DISABLED, show_alert=True)
         card = await _read(db, _key(bid, 'card', gid, original_id))
         if not card or card.get('notice') != query.message.message_id:
-            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
+            return await _safe_answer_query(query, messages.LINK_EXPIRED, show_alert=True)
         if card.get('arranged'):
             return await _safe_answer_query(query, STATE_CHANGED_TOAST)
         if card.get('voided'):
-            return await _safe_answer_query(query, '该卡已作废', show_alert=True)
+            return await _safe_answer_query(query, messages.ALREADY_VOIDED, show_alert=True)
     await _set_query_markup(query, _arrange_confirm_keyboard(pair_id, original_id))
     await _safe_answer_query(query)
 
@@ -80,7 +76,7 @@ async def arrange_card_cancel(update, context):
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '卡片无效', show_alert=True)
+        return await _safe_answer_query(query, messages.INVALID_CARD, show_alert=True)
     gid, bid = update.effective_chat.id, context.bot.id
     async with asynccontextmanager(get_db)() as db:
         card = await _read(db, _key(bid, 'card', gid, original_id))
@@ -91,7 +87,7 @@ async def arrange_card_cancel(update, context):
             record_only=bool(card.get('record_only')),
         )
     await _set_query_markup(query, markup)
-    await _safe_answer_query(query, '已取消')
+    await _safe_answer_query(query, messages.CANCELLED)
 
 
 async def void_card_prompt(update, context):
@@ -100,16 +96,16 @@ async def void_card_prompt(update, context):
     if not query or not query.data or not query.message:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
+        return await _safe_answer_query(query, messages.GROUP_ONLY, show_alert=True)
     try:
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '卡片无效', show_alert=True)
+        return await _safe_answer_query(query, messages.INVALID_CARD, show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
         if not await is_operator(uid, gid, db):
-            return await _safe_answer_query(query, '仅限授权操作人', show_alert=True)
+            return await _safe_answer_query(query, messages.OPERATOR_ONLY, show_alert=True)
         card = await _read(db, _key(bid, 'card', gid, original_id))
         if not isinstance(card, dict) or card.get('arranged') or card.get('voided'):
             return await _safe_answer_query(query, STATE_CHANGED_TOAST)
@@ -126,16 +122,16 @@ async def confirm_void_card(update, context):
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '卡片无效', show_alert=True)
+        return await _safe_answer_query(query, messages.INVALID_CARD, show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
         if not await is_operator(uid, gid, db):
-            return await _safe_answer_query(query, '仅限授权操作人', show_alert=True)
+            return await _safe_answer_query(query, messages.OPERATOR_ONLY, show_alert=True)
         key = _key(bid, 'card', gid, original_id)
         card = await _read(db, key)
         if not isinstance(card, dict) or card.get('arranged'):
             return await _safe_answer_query(query, STATE_CHANGED_TOAST)
-        card['voided'] = True
+        mark_voided(card)
         await _write(db, key, card)
         await _clear_amount_edits(db, bid, gid, original_id)
         # Reopen collection so the next card info / photo / amount is picked up right away.
@@ -154,7 +150,7 @@ async def confirm_void_card(update, context):
         )
     except TelegramError:
         pass
-    await _safe_answer_query(query, '已作废')
+    await _safe_answer_query(query, messages.VOIDED)
 
 
 async def cancel_void_card(update, context):
@@ -168,28 +164,28 @@ async def arrange_card(update, context):
     if not query or not query.data or not query.message:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
+        return await _safe_answer_query(query, messages.GROUP_ONLY, show_alert=True)
     try:
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        return await _safe_answer_query(query, '卡片无效', show_alert=True)
+        return await _safe_answer_query(query, messages.INVALID_CARD, show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
         if not await is_operator(uid, gid, db):
-            return await _safe_answer_query(query, '仅限授权操作人', show_alert=True)
+            return await _safe_answer_query(query, messages.OPERATOR_ONLY, show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
+            return await _safe_answer_query(query, messages.ARRANGE_DISABLED, show_alert=True)
         card = await _read(db, _key(bid, 'card', gid, original_id))
         if not card or card['notice'] != query.message.message_id:
-            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
+            return await _safe_answer_query(query, messages.LINK_EXPIRED, show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '排卡中')
+            return await _safe_answer_query(query, messages.ARRANGING)
         if card.get('voided'):
-            return await _safe_answer_query(query, '该卡已作废', show_alert=True)
+            return await _safe_answer_query(query, messages.ALREADY_VOIDED, show_alert=True)
         if card.get('cancelled'):
-            return await _safe_answer_query(query, '已取消排卡', show_alert=True)
+            return await _safe_answer_query(query, messages.ARRANGE_CANCELLED, show_alert=True)
         if await _has_active_same_name_bank(db, bid, gid, card.get('data') or {}):
             return await _safe_answer_query(query, DUPLICATE_ACTIVE_TEXT, show_alert=True)
         flight = (gid, original_id)
@@ -211,9 +207,7 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
     committed = False
     try:
         # Show transient ⌛ 排卡中 (never ⏳) while syncing to B
-        await _set_query_markup(query, InlineKeyboardMarkup([[
-            InlineKeyboardButton(ARRANGING_LABEL, callback_data=f'yamcardnote:{pair_id}:{original_id}')
-        ]]))
+        await _set_query_markup(query, arranging_keyboard(pair_id, original_id))
         note_text = _card_text(card['data'], arranged=True, b_group=True)
         note_markup = _b_note_keyboard(pair_id, original_id, card['data'])
         file_id = card.get('photo_file_id')
@@ -240,17 +234,9 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
                 )
             except TelegramError:
                 await _set_query_markup(query, _arrange_retry_keyboard(pair_id, original_id))
-                return await _safe_answer_query(query, '排卡发送失败，请稍后重试', show_alert=True)
+                return await _safe_answer_query(query, messages.ARRANGE_FAILED, show_alert=True)
         b_sent = True
-        card['arranged'] = True
-        card['record_only'] = False
-        card['note'] = note.message_id
-        notes = [n for n in (card.get('notes') or []) if n]
-        if note.message_id not in notes:
-            notes.append(note.message_id)
-        card['notes'] = notes
-        card['arranged_at'] = time.time()
-        card['note_media'] = note_media
+        mark_arranged(card, note.message_id, note_media, time.time())
         try:
             await _write(db, _key(bid, 'msg', gid, original_id),
                          {'id': pair['id'], 'peer': pair['peer'], 'message': note.message_id})
@@ -274,11 +260,11 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
                     query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
             except Exception:
                 logger.exception('Arrange fallback markup failed (gid=%s original=%s)', gid, original_id)
-            return await _safe_answer_query(query, '已排卡，等待派单')
+            return await _safe_answer_query(query, messages.ARRANGED)
         await _set_query_markup(
             query, _card_keyboard(pair_id, original_id, arranged=True, data=card['data']))
         await _refresh_day_lists(context.bot, db, bid, gid)
-        await _safe_answer_query(query, '已排卡，等待派单')
+        await _safe_answer_query(query, messages.ARRANGED)
     except Exception:
         logger.exception('Arrange failed unexpectedly (gid=%s original=%s b_sent=%s committed=%s)',
                          gid, original_id, b_sent, committed)
@@ -292,7 +278,7 @@ async def _arrange_card_locked(query, context, db, gid, bid, pair, pair_id, orig
         except Exception:
             pass
         try:
-            await _safe_answer_query(query, '排卡中' if b_sent else '排卡发送失败，请稍后重试', show_alert=not b_sent)
+            await _safe_answer_query(query, messages.ARRANGING if b_sent else messages.ARRANGE_FAILED, show_alert=not b_sent)
         except Exception:
             pass
 
@@ -315,8 +301,7 @@ async def _send_arrange_notice(bot, gid, notice_id):
 async def _find_card_by_notice(db, bid, gid, notice_id):
     """Locate the card record whose notice message carries the clicked button."""
     prefix = _key(bid, 'card', gid) + ':'
-    rows = (await db.scalars(select(SystemConfig).where(
-        SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+    rows = await config_rows(db, prefix)
     for row in rows:
         try:
             card = json.loads(row.value) if row.value else None
@@ -333,22 +318,22 @@ async def cancel_card(update, context):
     if not query or not query.message:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
+        return await _safe_answer_query(query, messages.GROUP_ONLY, show_alert=True)
     gid, bid, uid = update.effective_chat.id, context.bot.id, update.effective_user.id
     async with asynccontextmanager(get_db)() as db:
         if not await is_operator(uid, gid, db):
-            return await _safe_answer_query(query, '仅限授权操作人', show_alert=True)
+            return await _safe_answer_query(query, messages.OPERATOR_ONLY, show_alert=True)
         key, card = await _find_card_by_notice(db, bid, gid, query.message.message_id)
         if not card:
-            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
+            return await _safe_answer_query(query, messages.LINK_EXPIRED, show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '排卡中，不能取消排卡', show_alert=True)
+            return await _safe_answer_query(query, messages.CANNOT_CANCEL, show_alert=True)
         if not card.get('cancelled'):
             card['cancelled'] = True
             await _write(db, key, card)
             await db.commit()
         await _set_query_markup(query, None)
-        await _safe_answer_query(query, '已取消排卡')
+        await _safe_answer_query(query, messages.ARRANGE_CANCELLED)
 
 
 async def record_card_only(update, context):
@@ -365,18 +350,18 @@ async def record_card_only(update, context):
             _, pair_id, original_id = query.data.split(':')
             original_id = int(original_id)
         except (ValueError, AttributeError):
-            return await _safe_answer_query(query, '卡片无效', show_alert=True)
+            return await _safe_answer_query(query, messages.INVALID_CARD, show_alert=True)
         pair = await _active_pair(db, bid, gid)
         if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
+            return await _safe_answer_query(query, messages.ARRANGE_DISABLED, show_alert=True)
         key = _key(bid, 'card', gid, original_id)
         card = await _read(db, key)
         if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
-            return await _safe_answer_query(query, '卡片关联失效', show_alert=True)
+            return await _safe_answer_query(query, messages.LINK_EXPIRED, show_alert=True)
         if card.get('arranged'):
-            return await _safe_answer_query(query, '排卡中', show_alert=True)
+            return await _safe_answer_query(query, messages.ARRANGING, show_alert=True)
         if card.get('voided'):
-            return await _safe_answer_query(query, '该卡已作废', show_alert=True)
+            return await _safe_answer_query(query, messages.ALREADY_VOIDED, show_alert=True)
         data = dict(card.get('data') or {})
         if not data.get('银行'):
             data['银行'] = _bank_from_branch(data.get('开户行'))
@@ -394,4 +379,4 @@ async def record_card_only(update, context):
             query,
             _card_keyboard(pair_id, original_id, arranged=False, data=data, record_only=True),
         )
-        await _safe_answer_query(query, '已录入')
+        await _safe_answer_query(query, messages.SAVED)

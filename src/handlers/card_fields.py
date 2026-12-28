@@ -1,6 +1,6 @@
 """Card field parsing, normalization and identity photo lookup."""
 import re
-from .card_common import _key, _read, _write
+from .card_store import _key, _read, _write
 
 
 # ---------- Card issuance: 发「排卡」开始收录 ----------

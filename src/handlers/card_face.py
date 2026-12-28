@@ -2,8 +2,9 @@
 from contextlib import asynccontextmanager
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
+from . import card_messages as messages
 from ..models import get_db
-from .card_common import _active_pair, _group, _key, _read, _safe_answer_query, logger
+from .card_common import _active_pair, _group, _safe_answer_query, logger
 from .card_day import _card_past_day_cut
 from .card_fields import _card_bank, _mask_card
 from .card_state import (
@@ -12,6 +13,7 @@ from .card_state import (
     is_dispatched as _is_dispatched,
     is_withdrawn as _is_withdrawn_state,
 )
+from .card_store import _key, _read
 from .card_ux import (
     CARD_STATUS_TOASTS as _CARD_STATUS_TOASTS,
     CARD_STATUS_TOAST_FALLBACK as _CARD_STATUS_TOAST_FALLBACK,
@@ -257,7 +259,7 @@ async def show_card_note(update, context):
     if not query or not query.data:
         return
     if not _group(update):
-        return await _safe_answer_query(query, '仅限群内操作', show_alert=True)
+        return await _safe_answer_query(query, messages.GROUP_ONLY, show_alert=True)
     try:
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)

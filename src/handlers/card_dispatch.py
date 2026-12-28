@@ -3,19 +3,23 @@ import re
 import time
 from contextlib import asynccontextmanager
 from telegram.error import TelegramError
+from . import card_messages as messages
 from ..models import get_db
 from .card_billing import _B_PLUS_PREFIX_RE, _b_plus_amount, _b_plus_ledger
-from .card_common import _active_pair, _group, _key, _read, _write
+from .card_common import _active_pair, _group
 from .card_day import _card_withdraw_pending
 from .card_face import _b_note_ids, _refresh_all_card_buttons
 from .card_fields import _BANK_SUFFIXES
+from .card_messages import DISPATCH_NOTIFIED_TEXT, dispatch_notice
 from .card_panel import _refresh_day_lists
 from .card_state import (
     is_completed as _is_completed,
     is_dispatched as _is_dispatched,
     is_withdrawn as _is_withdrawn_state,
+    mark_dispatched,
 )
-from .card_ux import HTML, h as _h
+from .card_store import _dispatch_message_card, _key, _read, _record_dispatch_message, _write
+from .card_ux import HTML
 
 
 # ---------- B-group reply relay back to the A-group card ----------
@@ -225,39 +229,7 @@ def _relay_text(text: str):
     if not amount:
         return None
     region = _relay_region(text)
-    if region:
-        detail = f'地区：{_h(region)}\n金额：<b>{_h(amount)}</b>'
-    else:
-        detail = f'内容：<b>{_h(amount)}</b>'
-    return f'<b>派单通知</b>\n\n{detail}'
-
-
-# B-group dispatch message -> card mapping. Telegram never nests reply_to_message, so a
-# `+金额` reply to the dispatch message itself is resolved through this table.
-_DISPATCH_TABLE_SQL = (
-    'CREATE TABLE IF NOT EXISTS sync_dispatch_messages ('
-    'b_chat_id TEXT NOT NULL, b_message_id INTEGER NOT NULL, card_id INTEGER NOT NULL, '
-    'created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (b_chat_id, b_message_id))'
-)
-DISPATCH_NOTIFIED_TEXT = '✅ 已通知派单'
-
-
-async def _record_dispatch_message(db, b_chat_id, b_message_id, card_id):
-    from sqlalchemy import text as _sql
-    await db.execute(_sql(_DISPATCH_TABLE_SQL))
-    await db.execute(_sql(
-        'INSERT OR REPLACE INTO sync_dispatch_messages (b_chat_id, b_message_id, card_id) '
-        'VALUES (:c, :m, :k)'), {'c': str(b_chat_id), 'm': int(b_message_id), 'k': int(card_id)})
-
-
-async def _dispatch_message_card(db, b_chat_id, b_message_id):
-    """card_id (A-group original card message id) for a recorded B-group dispatch message, else None."""
-    from sqlalchemy import text as _sql
-    await db.execute(_sql(_DISPATCH_TABLE_SQL))
-    row = (await db.execute(_sql(
-        'SELECT card_id FROM sync_dispatch_messages WHERE b_chat_id = :c AND b_message_id = :m'
-    ), {'c': str(b_chat_id), 'm': int(b_message_id)})).first()
-    return int(row[0]) if row else None
+    return dispatch_notice(region, amount)
 
 
 async def relay_b_card_reply(update, context):
@@ -291,7 +263,7 @@ async def relay_b_card_reply(update, context):
             plus_amount = _b_plus_amount(text)
             if plus_amount is None:
                 try:
-                    await msg.reply_text('格式有误，请回复 +金额，例如 +50000')
+                    await msg.reply_text(messages.BAD_DEPOSIT)
                 except TelegramError:
                     pass
                 return
@@ -303,7 +275,7 @@ async def relay_b_card_reply(update, context):
         if not isinstance(card, dict) or not card.get('arranged'):
             if isinstance(card, dict) and card.get('voided'):
                 try:
-                    await msg.reply_text('该卡已作废')
+                    await msg.reply_text(messages.ALREADY_VOIDED)
                 except TelegramError:
                     pass
             return  # replied message is not a synced card in B
@@ -315,7 +287,7 @@ async def relay_b_card_reply(update, context):
             plus_amount = _b_plus_amount(text)
             if plus_amount is None:
                 try:
-                    await msg.reply_text('格式有误，请回复 +金额，例如 +50000')
+                    await msg.reply_text(messages.BAD_DEPOSIT)
                 except TelegramError:
                     pass
                 return
@@ -323,19 +295,19 @@ async def relay_b_card_reply(update, context):
             return
         if card.get('voided'):
             try:
-                await msg.reply_text('该卡已作废')
+                await msg.reply_text(messages.ALREADY_VOIDED)
             except TelegramError:
                 pass
             return
         if _is_completed(card):
             try:
-                await msg.reply_text('该卡已完结')
+                await msg.reply_text(messages.ALREADY_COMPLETED)
             except TelegramError:
                 pass
             return
         if _is_withdrawn_state(card):
             try:
-                await msg.reply_text('该卡已撤卡')
+                await msg.reply_text(messages.ALREADY_WITHDRAWN)
             except TelegramError:
                 pass
             return
@@ -346,7 +318,7 @@ async def relay_b_card_reply(update, context):
         if ((card.get('data') or {}).get('pending_withdraw') or card.get('pending_withdraw')
                 or await _card_withdraw_pending(db, bid, a_gid, pair['id'], original_id)):
             try:
-                await msg.reply_text('该卡撤卡确认中，暂不可派单')
+                await msg.reply_text(messages.WITHDRAW_BLOCKS_DISPATCH)
             except TelegramError:
                 pass
             return
@@ -364,12 +336,7 @@ async def relay_b_card_reply(update, context):
         await _record_dispatch_message(db, gid, msg.message_id, original_id)
         changed_card = False
         if not _is_dispatched(card) or (card.get('data') or {}).get('优先'):
-            data = dict(card.get('data') or {})
-            data['dispatched'] = True
-            data.pop('优先', None)  # Auto-clear priority flag once dispatched
-            card['data'] = data
-            card['dispatched'] = True
-            card['dispatched_at'] = card.get('dispatched_at') or time.time()
+            mark_dispatched(card, time.time())
             await _write(db, card_key, card)
             changed_card = True
         await db.commit()

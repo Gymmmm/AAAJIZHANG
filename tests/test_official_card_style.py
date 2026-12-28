@@ -31,8 +31,10 @@ def test_dispatch_notice_amount_only():
 
 
 def test_check_account_notice_template_source():
-    import inspect
-    src = inspect.getsource(group_sync._b_plus_ledger)
+    from src.handlers.card_messages import check_notice
+
+    src = check_notice('50000')
+    assert check_notice('50000', 'A&B') == src + '\nA&amp;B'
     assert '<b>查账通知</b>' in src
     assert '入账金额：<b>' in src
     assert '<blockquote>请核实到账，水单稍后补发</blockquote>' in src
@@ -97,9 +99,9 @@ def test_day_panels_have_blank_line_after_title():
     undispatched = dict(item, status=card_ux.STATUS_ARRANGED)
     text = group_sync._day_confirm_view('p', 1, undispatched, 'wd')[0]
     assert text.startswith('<b>🛑 撤卡确认</b>\n\n'), text
-    import inspect
-    src = inspect.getsource(group_sync.day_amount_preset)
-    assert "<b>✏️ 自定义额度</b>\\n\\n{ident}\\n请回复本条输入新额度" in src
+    from src.handlers.card_messages import custom_amount_prompt
+
+    assert custom_amount_prompt('测试').startswith('<b>✏️ 自定义额度</b>\n\n测试\n请回复本条输入新额度')
 
 
 def test_status_toasts_have_no_trailing_period():

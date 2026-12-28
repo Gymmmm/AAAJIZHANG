@@ -1,16 +1,14 @@
 """Resend within the current round and maintain copy IDs."""
 from contextlib import asynccontextmanager
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
+from . import card_messages as messages
 from ..models import get_db
+from .card_buttons import _resend_confirm_keyboard
 from .card_common import (
     _active_pair,
     _callback_guard,
     _is_withdrawn,
-    _key,
-    _read,
     _safe_answer_query,
-    _write,
     logger,
 )
 from .card_face import (
@@ -25,13 +23,7 @@ from .card_state import (
     is_dispatched as _is_dispatched,
     is_withdrawn as _is_withdrawn_state,
 )
-
-
-def _resend_confirm_keyboard(pair_id, msg_id):
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton('✅ 确认重发', callback_data=f'yamcardresendok:{pair_id}:{msg_id}'),
-        InlineKeyboardButton('取消', callback_data=f'yamcardresendno:{pair_id}:{msg_id}'),
-    ]])
+from .card_store import _key, _read, _write
 
 
 async def _send_b_card_copy(bot, pair, card, pair_id, original_id):
@@ -80,21 +72,21 @@ async def _resend_card_context(update, context, db):
         _, pair_id, original_id = query.data.split(':')
         original_id = int(original_id)
     except (ValueError, AttributeError):
-        await _safe_answer_query(query, '卡片无效', show_alert=True)
+        await _safe_answer_query(query, messages.INVALID_CARD, show_alert=True)
         return None
     pair = await _active_pair(db, bid, gid)
     if not pair or pair['id'] != pair_id:
-        await _safe_answer_query(query, '排卡功能未开启', show_alert=True)
+        await _safe_answer_query(query, messages.ARRANGE_DISABLED, show_alert=True)
         return None
     card = await _read(db, _key(bid, 'card', gid, original_id))
     if not isinstance(card, dict) or card.get('notice') != query.message.message_id:
-        await _safe_answer_query(query, '卡片关联失效', show_alert=True)
+        await _safe_answer_query(query, messages.LINK_EXPIRED, show_alert=True)
         return None
     if _is_withdrawn(card):
-        await _safe_answer_query(query, '该卡已撤卡', show_alert=True)
+        await _safe_answer_query(query, messages.ALREADY_WITHDRAWN, show_alert=True)
         return None
     if not card.get('arranged'):
-        await _safe_answer_query(query, '该卡片未排', show_alert=True)
+        await _safe_answer_query(query, messages.NOT_ARRANGED, show_alert=True)
         return None
     return gid, bid, uid, pair, original_id, card
 
@@ -110,7 +102,7 @@ async def resend_card_prompt(update, context):
             return
         _, _, _, pair, original_id, _ = got
         await _set_query_markup(query, _resend_confirm_keyboard(pair['id'], original_id))
-    await _safe_answer_query(query, '确认重发卡片？')
+    await _safe_answer_query(query, messages.CONFIRM_RESEND)
 
 
 async def cancel_resend_card(update, context):
@@ -124,7 +116,7 @@ async def cancel_resend_card(update, context):
         _, _, _, pair, original_id, card = got
         await _set_query_markup(query, _card_keyboard(
             pair['id'], original_id, arranged=True, data=card.get('data') or {}))
-    await _safe_answer_query(query, '已取消')
+    await _safe_answer_query(query, messages.CANCELLED)
 
 
 async def confirm_resend_card(update, context):
@@ -141,10 +133,10 @@ async def confirm_resend_card(update, context):
         restore = _card_keyboard(pair['id'], original_id, arranged=True, data=card.get('data') or {})
         if note is None or getattr(note, 'message_id', None) is None:
             await _set_query_markup(query, restore)
-            return await _safe_answer_query(query, '重发失败', show_alert=True)
+            return await _safe_answer_query(query, messages.RESEND_FAILED, show_alert=True)
         await _record_b_resend(db, bid, gid, pair, original_id, card, note, note_media)
         await _set_query_markup(query, restore)
-    await _safe_answer_query(query, '已重发卡片')
+    await _safe_answer_query(query, messages.CARD_RESENT)
 
 
 async def _record_b_resend(db, bid, gid, pair, original_id, card, note, note_media):

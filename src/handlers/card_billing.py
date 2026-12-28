@@ -1,12 +1,14 @@
 """Process linked +amount replies, ledger receipts and reconciliation notices."""
 import re
-from sqlalchemy import select
 from telegram.error import TelegramError
-from .card_common import _key, _read, _write, logger
+from . import card_messages as messages
+from .card_common import logger
 from .card_day import _card_withdraw_pending
+from .card_messages import check_notice
 from .card_panel import _refresh_day_lists
 from .card_state import is_completed as _is_completed, is_withdrawn as _is_withdrawn_state
-from .card_ux import HTML, card_ident_line as _card_ident_line, h as _h
+from .card_store import _key, _read, _write, billing_group
+from .card_ux import HTML, card_ident_line as _card_ident_line
 
 
 # B-group reply `+<amount>` / `＋ <amount>` to a synced card: record in A, keeping the card open until manual completion.
@@ -39,7 +41,6 @@ def _fmt_plus_amount(value) -> str:
 async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, card, card_key, amount):
     """Record the deposit and send bill + 查账通知. Completion remains a separate action."""
     from decimal import Decimal
-    from ..models import Group
     from ..services.billing_service import BillingService
     from ..services.exchange_service import ExchangeService
     from .billing import current_bill
@@ -55,26 +56,26 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
         return
     if not card.get('arranged') or card.get('voided'):
         if card.get('voided'):
-            await _say('该卡已作废')
+            await _say(messages.ALREADY_VOIDED)
         return
     if _is_completed(card):
-        await _say('该卡已完结')
+        await _say(messages.ALREADY_COMPLETED)
         return
     if _is_withdrawn_state(card):
-        await _say('该卡已撤卡')
+        await _say(messages.ALREADY_WITHDRAWN)
         return
     if (card.get('data') or {}).get('pending_withdraw') or card.get('pending_withdraw') \
             or await _card_withdraw_pending(db, bid, a_gid, pair['id'], original_id):
-        await _say('撤卡待确认，本笔未入账，请人工核对。')
+        await _say(messages.WITHDRAW_BLOCKS_BILLING)
         return
     receipt = _key(bid, 'bautobill', gid, msg.message_id)
     prev_receipt = await _read(db, receipt)
     if (isinstance(prev_receipt, dict) and prev_receipt.get('state') != 'notice_failed') \
             or await _read(db, _key(bid, 'brelay', gid, msg.message_id)):
         return
-    group = await db.scalar(select(Group).where(Group.group_id == a_gid))
+    group = await billing_group(db, a_gid)
     if not group or not group.is_active:
-        await _say('记账未开启，暂未入账')
+        await _say(messages.BILLING_CLOSED)
         return
     name = str((card.get('data') or {}).get('姓名') or '').strip() or '卡片'
     existing_tx_id = (prev_receipt.get('transaction')
@@ -86,7 +87,7 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
         if group.real_time_rate:
             live = await ExchangeService.get_okex_usdt_price()
             if live is None:
-                await _say('实时汇率暂不可用，本次未入账')
+                await _say(messages.RATE_UNAVAILABLE)
                 return
             rate = Decimal(str(live))
         # Claim this message first so redelivery can never bill twice.
@@ -107,7 +108,7 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
         if trans is None:
             await _write(db, receipt, None)
             await db.commit()
-            await _say('入账失败，请人工核对处理')
+            await _say(messages.DEPOSIT_FAILED)
             return
         card = await _read(db, card_key) or card
         card['billed_tx_id'] = trans.id
@@ -152,10 +153,8 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
     # Mark the receipt done only after the reconciliation notice is sent.
     notice = card.get('notice') or original_id
     amt_str = _fmt_plus_amount(amount)
-    check_text = (f'<b>查账通知</b>\n\n入账金额：<b>{_h(amt_str)}</b>\n'
-                  '<blockquote>请核实到账，水单稍后补发</blockquote>')
-    if not notice:
-        check_text += f'\n{_h(_card_ident_line(card.get("data") or {}))}'
+    fallback = _card_ident_line(card.get("data") or {}) if not notice else None
+    check_text = check_notice(amt_str, fallback)
     try:
         await context.bot.send_message(
             chat_id=a_gid,
@@ -167,7 +166,7 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
         await _write(db, receipt, {'id': pair['id'], 'card': original_id, 'amount': str(amount),
                                    'state': 'notice_failed', 'transaction': existing_tx_id or (trans.id if trans else None)})
         await db.commit()
-        await _say('查账通知发送失败，请重试')
+        await _say(messages.CHECK_FAILED)
         return
 
     # +amount records ledger and sends 查账通知 only; card stays online until manual 入金完成.
@@ -175,4 +174,4 @@ async def _b_plus_ledger(db, context, msg, bid, gid, pair, a_gid, original_id, c
                                'state': 'done', 'transaction': existing_tx_id or (trans.id if trans else None)})
     await db.commit()
     await _refresh_day_lists(context.bot, db, bid, a_gid)
-    await _say('✅ 已通知查账')
+    await _say(messages.CHECK_SENT)

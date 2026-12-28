@@ -1,13 +1,17 @@
 """Expire card buttons at the business-day cutoff."""
 import json
 from contextlib import asynccontextmanager
-from sqlalchemy import select
-from ..models import SystemConfig, get_db
-from .card_common import _key, _read, _write, logger
+from ..models import get_db
+from .card_common import logger
 from .card_day import _business_window, _card_arranged_ts
 from .card_face import _b_note_ids, _expired_card_keyboard, _set_markup_by_id
-from .card_state import is_completed as _is_completed, is_withdrawn as _is_withdrawn_state
-from .card_withdraw import _cancel_withdraw_reminder
+from .card_reminders import _cancel_withdraw_reminder
+from .card_state import (
+    is_completed as _is_completed,
+    is_withdrawn as _is_withdrawn_state,
+    mark_expired,
+)
+from .card_store import _key, _read, _write, config_keys, config_rows
 
 
 async def expire_previous_day_cards(bot, bid, a_gid, now=None) -> int:
@@ -21,8 +25,7 @@ async def expire_previous_day_cards(bot, bid, a_gid, now=None) -> int:
     expired = 0
     async with asynccontextmanager(get_db)() as db:
         prefix = _key(bid, 'card', a_gid) + ':'
-        rows = (await db.scalars(select(SystemConfig).where(
-            SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+        rows = await config_rows(db, prefix)
         targets = []
         for row in rows:
             try:
@@ -50,11 +53,8 @@ async def expire_previous_day_cards(bot, bid, a_gid, now=None) -> int:
                         _cancel_withdraw_reminder(bid, ident)
             except Exception as exc:
                 logger.info('Day-cut reminder cancel skipped (%s)', type(exc).__name__)
-            data = dict(card.get('data') or {})
-            data.pop('pending_withdraw', None)
-            card['data'] = data
-            card.pop('pending_withdraw', None)
-            card['expired_cut'] = True
+            mark_expired(card)
+            data = card['data']
             try:
                 await _write(db, key, card)
                 await db.commit()
@@ -95,8 +95,7 @@ async def expire_all_previous_day_cards(bot, now=None) -> int:
     prefix = f'group_sync:{bid}:card:'
     gids = set()
     async with asynccontextmanager(get_db)() as db:
-        keys = (await db.scalars(select(SystemConfig.key).where(
-            SystemConfig.key.startswith(prefix, autoescape=True)))).all()
+        keys = await config_keys(db, prefix)
     for key in keys:
         parts = key.split(':')
         if len(parts) == 5:
