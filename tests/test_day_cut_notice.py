@@ -32,7 +32,7 @@ class DayCutNoticeFormatTests(unittest.TestCase):
     def test_no_flow_has_no_zero_rows(self):
         text = format_day_cut_notice({'deposit_count': 0, 'withdraw_count': 0, 'deposit_amount': '0.00',
                                       'withdraw_amount': '0.0000'}, 5, 3, local_utc(2026, 12, 28, 19))
-        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已完结 3 张\n新账期已开始')
+        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已下卡 3 张\n新账期已开始')
         for bad in ('0笔', '0.0000U', '——', '#', 'A群', 'B群', '同步'):
             self.assertNotIn(bad, text)
 
@@ -40,7 +40,7 @@ class DayCutNoticeFormatTests(unittest.TestCase):
         text = format_day_cut_notice({'deposit_count': 3, 'deposit_cny': '50000.00', 'deposit_amount': '5882.3529',
                                       'withdraw_count': 2, 'withdraw_amount': '6800.0000',
                                       'withdraw_cny': '57800.00'}, 6, 4, local_utc(2026, 12, 28, 19))
-        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 6 张，已完结 4 张\n'
+        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 6 张，已下卡 4 张\n'
                                '入款 3笔 ¥50000｜下发 2笔 6800U\n新账期已开始')
 
     def test_one_sided_flow_and_fraction(self):
@@ -121,7 +121,7 @@ class DayCutNoticeScheduleTests(CardDayCutTests):
         self.assertEqual(sorted(i['data']['姓名'] for i in items),
                          ['已完结丁', '已完结丙', '已撤卡戊', '已派单乙', '排卡中甲'])
         text = await self._run_cut(local_utc(2026, 12, 28, 19, 0, 0))
-        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已完结 2 张\n新账期已开始')
+        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已下卡 2 张\n新账期已开始')
         self.assertEqual(self.bot.send_message.call_args.kwargs['chat_id'], A)
         # The card refresh ran afterwards and marked the unclosed ended-day cards 已切日.
         async with self.sessions() as db:
@@ -133,7 +133,7 @@ class DayCutNoticeScheduleTests(CardDayCutTests):
     async def test_late_run_still_counts_ended_day(self):
         await self._seed_mixed_day()
         text = await self._run_cut(local_utc(2026, 12, 28, 19, 25))
-        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已完结 2 张\n新账期已开始')
+        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已下卡 2 张\n新账期已开始')
 
     async def test_flow_is_summarised_on_one_line(self):
         await self._seed_mixed_day()
@@ -152,13 +152,13 @@ class DayCutNoticeScheduleTests(CardDayCutTests):
                                    transaction_date=when, is_deleted=False))
             await db.commit()
         text = await self._run_cut(local_utc(2026, 12, 28, 19))
-        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已完结 2 张\n'
+        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 5 张，已下卡 2 张\n'
                                '入款 3笔 ¥50000｜下发 2笔 6800U\n新账期已开始')
         self.assertNotIn('0.0000', text)
 
     async def test_no_cards_and_no_flow(self):
         text = await self._run_cut(local_utc(2026, 12, 28, 19))
-        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 0 张，已完结 0 张\n新账期已开始')
+        self.assertEqual(text, '🗓 已日切（12-28）\n当日排卡：共 0 张，已下卡 0 张\n新账期已开始')
 
     async def test_manual_day_cut_sends_nothing(self):
         service = ScheduleService(self.bot)

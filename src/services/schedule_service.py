@@ -74,7 +74,7 @@ def format_day_cut_notice(summary, total_cards, completed_cards, boundary_utc) -
     local_end = boundary_utc.astimezone(_local_tz())
     # The ended business day is the one in progress one minute before the boundary.
     day = (local_end - timedelta(minutes=1)).strftime('%m-%d')
-    lines = [f'🗓 已日切（{day}）', f'当日排卡：共 {int(total_cards)} 张，已完结 {int(completed_cards)} 张']
+    lines = [f'🗓 已日切（{day}）', f'当日排卡：共 {int(total_cards)} 张，已下卡 {int(completed_cards)} 张']
     flow = format_flow_line(summary)
     if flow:
         lines.append(flow)

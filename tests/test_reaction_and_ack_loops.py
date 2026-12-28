@@ -152,13 +152,13 @@ class ReactionAndAckLoopTests(BGroupAutoBillTests):
             _, _, items = await group_sync._arranged_today(db, BOT, A)
         body = group_sync._arranged_today_text(*await self._window(items))
         self.assertIn('⚪ 张自尧', body)
-        self.assertIn('· 排卡中 1', body)
+        self.assertIn('排卡中 1', body)
         await self.react(B, 901, ['❤'])
         async with self.sessions() as db:
             _, _, items = await group_sync._arranged_today(db, BOT, A)
         body = group_sync._arranged_today_text(*await self._window(items))
         self.assertIn('🟢 张自尧', body)
-        self.assertIn('· 排卡中 1', body)
+        self.assertIn('排卡中 1', body)
 
     async def _window(self, items):
         async with self.sessions() as db:

@@ -33,8 +33,8 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
             start, end, items = await group_sync._arranged_today(db, self.bot.id, self.a_gid)
         empty_text = group_sync._arranged_today_text(start, end, items)
         empty_kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
-        self.assertEqual(empty_text, '<b>当日排卡</b>\n\n<blockquote>今日暂无排卡记录</blockquote>')
-        self.assertEqual(btn_texts(empty_kb), [['继续排卡', '收起']])
+        self.assertEqual(empty_text, '<b>当日排卡</b>\n\n今日暂无排卡记录')
+        self.assertEqual(btn_texts(empty_kb), [['➕ 继续排卡', '收起']])
         _assert_clean_copy(self, empty_text)
 
         # Populate active (priority with amount, priority without amount, dispatched, pending withdraw) + finished
@@ -56,16 +56,16 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
         self.assertIn('<b>当日排卡</b>', body)
         self.assertIn(' 19:00 — ', body)
-        self.assertIn('· 排卡中 2 · 已派单 1', body)
+        self.assertIn('排卡中 2 · 已派单 1', body)
         self.assertIn('⚪ 张三 · 工行 · ★ 5万内', body)
         self.assertIn('⚪ 李四 · 农行 · ★ 优先', body)
         self.assertIn('🔵 王五 · 建行 · 10万内', body)
-        self.assertIn('已结束\n<blockquote>', body)
+        self.assertIn('\n已下卡\n', body)
         self.assertIn('🔴 赵六 · 招行 · 3万内', body)
         self.assertIn('🟣 钱七 · 中行 · 5万内', body)
         self.assertNotIn('🟣 钱七 · 中行 · ★', body)  # finished card never shows 🌟
         self.assertEqual(btn_texts(kb), [
-            ['管理卡片', '继续排卡', '收起'],
+            ['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起'],
         ])
         _assert_clean_copy(self, body, *[b for row in btn_texts(kb) for b in row])
 
@@ -125,18 +125,18 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
 
         u_p, q_p = make_query(self.bot, self.a_gid, 6200, f'yamdaydone:{self.pair_id}:720')
         await group_sync.day_complete_prompt(u_p, self.ctx)
-        self.assertIn('确认入金完成？本次操作仅完结卡片。', q_p.edits[-1]['text'])
-        self.assertEqual(btn_texts(q_p.edits[-1]['reply_markup']), [['确认完结', '‹ 返回']])
+        self.assertIn('确认完成下卡？本次操作仅下卡。', q_p.edits[-1]['text'])
+        self.assertEqual(btn_texts(q_p.edits[-1]['reply_markup']), [['确认下卡', '‹ 返回']])
 
         before_sent = len(self.bot.sent)
         u_ok, q_ok = make_query(self.bot, self.a_gid, 6200, f'yamdaydoneok:{self.pair_id}:720')
         await group_sync.confirm_day_complete(u_ok, self.ctx)
-        self.assertEqual(q_ok.answers[-1][0], '已完结')
+        self.assertEqual(q_ok.answers[-1][0], '已下卡')
         self.assertEqual(len(self.bot.sent), before_sent)  # completely silent
         a_ed = [e for e in self.bot.edited_markups if e['chat_id'] == self.a_gid and e['message_id'] == 720]
         b_ed = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == 820]
-        self.assertEqual(btn_texts(a_ed[-1]['reply_markup']), [['🟣 已完结']])  # star & amount stripped
-        self.assertEqual(btn_texts(b_ed[-1]['reply_markup']), [['🟣 已完结']])
+        self.assertEqual(btn_texts(a_ed[-1]['reply_markup']), [['🟣 已下卡']])  # star & amount stripped
+        self.assertEqual(btn_texts(b_ed[-1]['reply_markup']), [['🟣 已下卡']])
 
     async def test_v4_dispatched_pause_two_step_and_card_face_state_and_toasts(self):
         await self._seed_card(oid=730, name='张自尧', bank='湖北农村信用社', amount='5万内',
@@ -196,12 +196,12 @@ class CardUxV4Tests(unittest.IsolatedAsyncioTestCase):
         body = group_sync._arranged_today_text(start, end, items)
         self.assertIn('🔵 张自尧 · 湖北农信 · 5万内（拉停跟进中）', body)
         self.assertEqual(btn_texts(group_sync._day_list_keyboard(self.pair_id, items)),
-                         [['撤卡进度'], ['管理卡片', '继续排卡', '收起']])
+                         [['🔔 撤卡进度', '➕ 继续排卡'], ['收起']])
 
         # Cross-day / stale manual complete is STILL strictly blocked
         u_blk, q_blk = make_query(self.bot, self.a_gid, 6300, f'yamdaydoneok:{self.pair_id}:730')
         await group_sync.confirm_day_complete(u_blk, self.ctx)
-        self.assertEqual(q_blk.answers[-1][0], '撤卡确认中，暂不可手动完结')
+        self.assertEqual(q_blk.answers[-1][0], '撤卡确认中，暂不可手动下卡')
 
         # Final confirm [🔴 已拉停，确认撤卡] -> both groups 🔴 已撤卡, compact 2-line receipt
         u_cf, q_cf = make_query(self.bot, self.b_gid, b_notice['message_id'], f'yampause:{ident}')

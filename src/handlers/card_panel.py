@@ -121,15 +121,16 @@ def _day_counts(items):
 
 
 def _arranged_today_text(start, end, items, page=0) -> str:
-    """当日排卡 body (HTML, official card style): title, wide summary, blockquoted card sections."""
+    """当日排卡 body (HTML): bold title, date window, counts, plain card sections (no blockquote)."""
     if not items:
-        return '<b>当日排卡</b>\n\n<blockquote>今日暂无排卡记录</blockquote>'
+        return '<b>当日排卡</b>\n\n今日暂无排卡记录'
     if start is None or end is None:
         start, end = _business_window()
     n_arranging, n_dispatched, n_finished = _day_counts(items)
     lines = [
         '<b>当日排卡</b>',
-        f'{_day_window_label(start, end)} · 排卡中 {n_arranging} · 已派单 {n_dispatched} · 已结束 {n_finished}',
+        _day_window_label(start, end),
+        f'排卡中 {n_arranging} · 已派单 {n_dispatched} · 已下卡 {n_finished}',
     ]
     flat = _day_flat_items(items)
     page = _clamp_page(page, flat)
@@ -139,18 +140,18 @@ def _arranged_today_text(start, end, items, page=0) -> str:
     page_finished = [x for x in page_items if x.get('withdrawn') or x.get('completed')]
     if page_active:
         lines.append('')
-        lines.append('<blockquote>' + '\n'.join(_day_card_line(x) for x in page_active) + '</blockquote>')
+        lines.append('\n'.join(_day_card_line(x) for x in page_active))
     if page_finished:
         lines.append('')
-        lines.append('已结束')
-        lines.append('<blockquote>' + '\n'.join(_day_card_line(x) for x in page_finished) + '</blockquote>')
+        lines.append('已下卡')
+        lines.append('\n'.join(_day_card_line(x) for x in page_finished))
     return '\n'.join(lines)
 
 
 def _day_finished_text(start, end, finished, page=0) -> str:
-    head = '<b>📁 已结束</b>\n' + _day_window_label(start, end)
+    head = '<b>📁 已下卡</b>\n' + _day_window_label(start, end)
     if not finished:
-        return head + '\n暂无已结束卡片'
+        return head + '\n暂无已下卡卡片'
     return head + f'\n共 {len(finished)} 张'
 
 
@@ -198,7 +199,12 @@ def _day_action_candidates(items, action):
 
 
 def _day_list_keyboard(pair_id, items, page=0):
-    """当日排卡 keyboard: optional pagination, optional 撤卡进度, one clean action row."""
+    """当日排卡 keyboard: optional pagination, then direct-action buttons packed 2 per row.
+
+    Order: 优先派单 (if arranging), 修改额度 / 完成下卡 / 撤卡请求 (if online),
+    撤卡进度 (if pending withdraw), 继续排卡, 收起. Packing by 2 keeps every
+    middle row full; only a final odd button (收起) may sit alone at the bottom.
+    """
     rows = []
     flat = _day_flat_items(items)
     page = _clamp_page(page, flat)
@@ -209,14 +215,19 @@ def _day_list_keyboard(pair_id, items, page=0):
             InlineKeyboardButton(f'{page + 1}/{pages}', callback_data=f'yamdaypage:{pair_id}:{page}'),
             InlineKeyboardButton('下页 ›', callback_data=f'yamdaypage:{pair_id}:{min(pages - 1, page + 1)}'),
         ])
+    buttons = []
+    if _day_action_candidates(items, 'prio'):
+        buttons.append(InlineKeyboardButton('🌟 优先派单', callback_data=f'yamdayact:{pair_id}:prio'))
+    if _day_action_candidates(items, 'amt'):
+        buttons.append(InlineKeyboardButton('✏️ 修改额度', callback_data=f'yamdayact:{pair_id}:amt'))
+        buttons.append(InlineKeyboardButton('✅ 完成下卡', callback_data=f'yamdayact:{pair_id}:done'))
+        buttons.append(InlineKeyboardButton('📌 撤卡请求', callback_data=f'yamdayact:{pair_id}:wd'))
     if _day_action_candidates(items, 'remind'):
-        rows.append([InlineKeyboardButton('撤卡进度', callback_data=f'yamdayact:{pair_id}:remind')])
-    action = []
-    if items:
-        action.append(InlineKeyboardButton('管理卡片', callback_data=f'yamdayact:{pair_id}:manage'))
-    action.append(InlineKeyboardButton('继续排卡', callback_data=f'yamdayact:{pair_id}:continue'))
-    action.append(InlineKeyboardButton('收起', callback_data=f'yamdayclose:{pair_id}'))
-    rows.append(action)
+        buttons.append(InlineKeyboardButton('🔔 撤卡进度', callback_data=f'yamdayact:{pair_id}:remind'))
+    buttons.append(InlineKeyboardButton('➕ 继续排卡', callback_data=f'yamdayact:{pair_id}:continue'))
+    buttons.append(InlineKeyboardButton('收起', callback_data=f'yamdayclose:{pair_id}'))
+    for i in range(0, len(buttons), 2):
+        rows.append(buttons[i:i + 2])
     return InlineKeyboardMarkup(rows)
 
 
@@ -243,10 +254,10 @@ _DAY_ACTION_META = {
     'prio': ('🌟 优先派单', '请选择要切换优先派单的卡片：'),
     'amt': ('✏️ 修改额度', '请选择要修改额度的卡片：'),
     'resend': ('📩 重新发送', '请选择要重新发送的卡片：'),
-    'done': ('📄 入金完成', '请选择要标记入金完成的卡片：'),
+    'done': ('✅ 完成下卡', '请选择要完成下卡的卡片：'),
     'wd': ('📌 撤卡请求', '请选择要撤卡或拉停的卡片：'),
     'remind': ('🔔 撤卡进度', '点击下方卡片可再次提醒确认：'),
-    'rearr': ('🔄 重新排卡', '请选择要重新排卡的已结束卡片：'),
+    'rearr': ('🔄 重新排卡', '请选择要重新排卡的已下卡卡片：'),
 }
 
 
@@ -369,29 +380,29 @@ def _day_panel_keyboard(pair_id, original_id, item, *, from_finished=False, fin_
     rows = []
     if status == STATUS_ARRANGED:
         if (item.get('data') or {}).get('优先'):
-            first = InlineKeyboardButton('取消优先', callback_data=f'yamdayunprio:{pair_id}:{original_id}')
+            first = InlineKeyboardButton('🌟 取消优先', callback_data=f'yamdayunprio:{pair_id}:{original_id}')
         else:
-            first = InlineKeyboardButton('优先派单', callback_data=f'yamdayprio:{pair_id}:{original_id}')
-        rows.append([first, InlineKeyboardButton('修改额度', callback_data=f'yamdayamt:{pair_id}:{original_id}')])
+            first = InlineKeyboardButton('🌟 优先派单', callback_data=f'yamdayprio:{pair_id}:{original_id}')
+        rows.append([first, InlineKeyboardButton('✏️ 修改额度', callback_data=f'yamdayamt:{pair_id}:{original_id}')])
         rows.append([
-            InlineKeyboardButton('重新发送', callback_data=f'yamdayresend:{pair_id}:{original_id}'),
-            InlineKeyboardButton('入金完成', callback_data=f'yamdaydone:{pair_id}:{original_id}'),
+            InlineKeyboardButton('📩 重新发送', callback_data=f'yamdayresend:{pair_id}:{original_id}'),
+            InlineKeyboardButton('✅ 完成下卡', callback_data=f'yamdaydone:{pair_id}:{original_id}'),
         ])
-        rows.append([InlineKeyboardButton('撤卡请求', callback_data=f'yamdaywd:{pair_id}:{original_id}'), back])
+        rows.append([InlineKeyboardButton('📌 撤卡请求', callback_data=f'yamdaywd:{pair_id}:{original_id}'), back])
     elif status == STATUS_DISPATCHED:
         rows.append([
-            InlineKeyboardButton('修改额度', callback_data=f'yamdayamt:{pair_id}:{original_id}'),
-            InlineKeyboardButton('重新发送', callback_data=f'yamdayresend:{pair_id}:{original_id}'),
+            InlineKeyboardButton('✏️ 修改额度', callback_data=f'yamdayamt:{pair_id}:{original_id}'),
+            InlineKeyboardButton('📩 重新发送', callback_data=f'yamdayresend:{pair_id}:{original_id}'),
         ])
         rows.append([
-            InlineKeyboardButton('入金完成', callback_data=f'yamdaydone:{pair_id}:{original_id}'),
-            InlineKeyboardButton('紧急撤卡', callback_data=f'yamdaywd:{pair_id}:{original_id}'),
+            InlineKeyboardButton('✅ 完成下卡', callback_data=f'yamdaydone:{pair_id}:{original_id}'),
+            InlineKeyboardButton('🚨 紧急撤卡', callback_data=f'yamdaywd:{pair_id}:{original_id}'),
         ])
         rows.append([back])
     elif status == STATUS_WITHDRAW_PENDING:
-        rows.append([InlineKeyboardButton('再次提醒', callback_data=f'yamdayremind:{pair_id}:{original_id}'), back])
+        rows.append([InlineKeyboardButton('🔔 再次提醒', callback_data=f'yamdayremind:{pair_id}:{original_id}'), back])
     else:
-        rows.append([InlineKeyboardButton('重新排卡', callback_data=f'yamdayrearr:{pair_id}:{original_id}'), back])
+        rows.append([InlineKeyboardButton('🔄 重新排卡', callback_data=f'yamdayrearr:{pair_id}:{original_id}'), back])
     return InlineKeyboardMarkup(rows)
 
 
@@ -425,8 +436,8 @@ def _day_confirm_view(pair_id, original_id, item, kind):
         text = f'<b>📩 重新发送</b>\n\n{ident}\n确认重新发送这张卡？'
         ok_label, no_label, ok, no = '确认发送', '‹ 返回', 'yamdayresendok', 'yamdayresendno'
     elif kind == 'done':
-        text = f'<b>📄 入金完成</b>\n\n{ident}\n确认入金完成？本次操作仅完结卡片。'
-        ok_label, no_label, ok, no = '确认完结', '‹ 返回', 'yamdaydoneok', 'yamdaydoneno'
+        text = f'<b>✅ 完成下卡</b>\n\n{ident}\n确认完成下卡？本次操作仅下卡。'
+        ok_label, no_label, ok, no = '确认下卡', '‹ 返回', 'yamdaydoneok', 'yamdaydoneno'
     elif kind == 'rearr':
         text = f'<b>🔄 重新排卡</b>\n\n{ident}\n确认重新排一轮？旧卡与历史账单不变。'
         ok_label, no_label, ok, no = '确认重排', '‹ 返回', 'yamdayrearrok', 'yamdayrearrno'

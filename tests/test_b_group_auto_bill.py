@@ -1,4 +1,4 @@
-"""B-group reply `+<amount>` to a synced card -> A-group ledger + 🟣 已完结 + 查账通知."""
+"""B-group reply `+<amount>` to a synced card -> A-group ledger + 🟣 已下卡 + 查账通知."""
 import re
 import time
 import unittest
@@ -220,7 +220,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_closed_states_do_not_bill(self):
         cases = [dict(completed=True), dict(withdrawn=True), dict(pending=True), dict(voided=True)]
-        expect = ['该卡已完结', '该卡已撤卡', '撤卡待确认，本笔未入账，请人工核对。', '该卡已作废']
+        expect = ['该卡已下卡', '该卡已撤卡', '撤卡待确认，本笔未入账，请人工核对。', '该卡已作废']
         for i, (kw, want) in enumerate(zip(cases, expect)):
             oid, b_mid = 771 + i, 901 + i
             await self.seed(oid=oid, b_mid=b_mid, **kw)
@@ -329,7 +329,7 @@ class BDispatchFeedbackAndReplyTests(BGroupAutoBillTests):
 
     async def test_plus_reply_to_dispatch_message_respects_guards(self):
         cases = [dict(completed=True), dict(withdrawn=True), dict(pending_withdraw=True), dict(voided=True)]
-        expect = ['该卡已完结', '该卡已撤卡', '撤卡待确认，本笔未入账，请人工核对。', '该卡已作废']
+        expect = ['该卡已下卡', '该卡已撤卡', '撤卡待确认，本笔未入账，请人工核对。', '该卡已作废']
         for i, (kw, want) in enumerate(zip(cases, expect)):
             oid, b_mid, d_mid = 771 + i, 901 + i, 6301 + i
             await self.seed(oid=oid, b_mid=b_mid, dispatched=True)

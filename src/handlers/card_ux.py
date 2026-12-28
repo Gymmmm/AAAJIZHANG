@@ -21,7 +21,7 @@ HTML = 'HTML'
 
 # ---------- Unified copy & emojis ----------
 WITHDRAWN_REMARK = '🔴 已撤卡'
-COMPLETED_REMARK = '🟣 已完结'
+COMPLETED_REMARK = '🟣 已下卡'
 VOIDED_REMARK = '🚫 已作废'
 EXPIRED_CUT_REMARK = '🗓 已切日'
 EXPIRED_CUT_TOAST = '该卡已过日切，如需继续请重新排卡'
@@ -141,7 +141,7 @@ def status_badge(status: str) -> str:
         STATUS_DISPATCHED: '🔵已派单',
         STATUS_WITHDRAW_PENDING: '🛑撤卡待确认',
         STATUS_WITHDRAWN: '🔴已撤卡',
-        STATUS_COMPLETED: '🟣已完结',
+        STATUS_COMPLETED: '🟣已下卡',
         STATUS_VOIDED: '🚫已作废',
     }.get(status, '⌛排卡中')
 
@@ -153,7 +153,7 @@ def status_title(status: str) -> str:
         STATUS_DISPATCHED: '🔵 已派单',
         STATUS_WITHDRAW_PENDING: '🛑 撤卡待确认',
         STATUS_WITHDRAWN: '🔴 已撤卡',
-        STATUS_COMPLETED: '🟣 已完结',
+        STATUS_COMPLETED: '🟣 已下卡',
         STATUS_VOIDED: '🚫 已作废',
     }.get(status, '⌛ 排卡中')
 
@@ -191,7 +191,7 @@ def card_status_left_label(
 ) -> str:
     """Status label for card-face button.
 
-    - Terminal states (🔴 已撤卡 / 🟣 已完结 / 🚫 已作废): status only, no star.
+    - Terminal states (🔴 已撤卡 / 🟣 已下卡 / 🚫 已作废): status only, no star.
     - Active states during withdrawal/pause pending: retain underlying state
       (⌛ 排卡中 or 🔵 已派单) so operators always see whether the card was dispatched.
     """
@@ -224,7 +224,7 @@ def card_merged_button_label(
 ) -> str:
     """Single card-face button: status, plus remark/limit after ' · ' when active.
 
-    Terminal states: '🔴 已撤卡' / '🟣 已完结' / '🚫 已作废' (no 🌟, no amount).
+    Terminal states: '🔴 已撤卡' / '🟣 已下卡' / '🚫 已作废' (no 🌟, no amount).
     Active with remark:    '{状态} · {备注}'  (priority: '{状态} · 🌟{备注}')
     Active without remark: '{状态}'          (priority: '🌟 {状态}')
     """
@@ -274,8 +274,8 @@ CARD_STATUS_TOASTS = {
     STATUS_ARRANGED: '排卡中，等待派单',
     STATUS_DISPATCHED: '已派单，等待入账',
     STATUS_WITHDRAW_PENDING: '撤卡申请已发送，等待确认',
-    STATUS_WITHDRAWN: '该卡已撤卡，如需继续请重新排卡',
-    STATUS_COMPLETED: '该卡已完结，如需继续请重新排卡',
+    STATUS_WITHDRAWN: '该卡已撤回，请勿派单',
+    STATUS_COMPLETED: '该卡已下卡',
     STATUS_VOIDED: '该卡已作废',
 }
 CARD_STATUS_TOAST_FALLBACK = '状态已更新'

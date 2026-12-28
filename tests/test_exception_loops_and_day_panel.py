@@ -197,16 +197,16 @@ class DayPanelOfficialStyleTests(ReactionAndAckLoopTests):
         text = m['text']
         self.assertTrue(text.startswith('<b>当日排卡</b>\n'), text)
         self.assertIn(' — ', text)
-        self.assertIn('· 排卡中 1 · 已派单 0 · 已结束 0', text)
-        self.assertIn('<blockquote>⚪ 张自尧 · 湖北农信 · 5万内</blockquote>', text)
+        self.assertIn('排卡中 1 · 已派单 0 · 已下卡 0', text)
+        self.assertIn('⚪ 张自尧 · 湖北农信 · 5万内', text)
         self.assertNotIn('📋', text)
         self.assertNotIn('⏳', text)
-        self.assertEqual(rows_of(m['reply_markup']), [['管理卡片', '继续排卡', '收起']])
+        self.assertEqual(rows_of(m['reply_markup']), [['🌟 优先派单', '✏️ 修改额度'], ['✅ 完成下卡', '📌 撤卡请求'], ['➕ 继续排卡', '收起']])
 
     async def test_empty_panel(self):
         m = await self.day()
-        self.assertEqual(m['text'], '<b>当日排卡</b>\n\n<blockquote>今日暂无排卡记录</blockquote>')
-        self.assertEqual(rows_of(m['reply_markup']), [['继续排卡', '收起']])
+        self.assertEqual(m['text'], '<b>当日排卡</b>\n\n今日暂无排卡记录')
+        self.assertEqual(rows_of(m['reply_markup']), [['➕ 继续排卡', '收起']])
 
     async def test_manage_then_card_detail_then_back(self):
         await self.seed()
@@ -225,7 +225,7 @@ class DayPanelOfficialStyleTests(ReactionAndAckLoopTests):
         kw = self._ekw(q)
         self.assertIn('<blockquote>', kw['text'])
         self.assertEqual(rows_of(kw['reply_markup']), [
-            ['优先派单', '修改额度'], ['重新发送', '入金完成'], ['撤卡请求', '返回']])
+            ['🌟 优先派单', '✏️ 修改额度'], ['📩 重新发送', '✅ 完成下卡'], ['📌 撤卡请求', '返回']])
         upd, q = self.cb(f'yamdayback:{PAIR}', A, day_id)
         await group_sync.back_day_list(upd, self.ctx)
         self.assertEqual(self._ekw(q)['text'], '<b>管理卡片</b>\n\n请选择要操作的卡片：')

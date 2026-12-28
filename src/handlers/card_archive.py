@@ -230,7 +230,7 @@ def _identity_detail_text(item, *, online_status=None, private=False) -> str:
     lines.append('身份证：' + ('有' if item.get('photo_file_id') else '无'))
     if online_status:
         lines.append('')
-        lines.append('⚠️ 在线中，请在排卡群处理' if private else '⚠️ 在线中，请先完结或撤卡')
+        lines.append('⚠️ 在线中，请在排卡群处理' if private else '⚠️ 在线中，请先下卡或撤卡')
     return '\n'.join(lines)
 
 
@@ -441,8 +441,8 @@ def _archive_edit_key(bid, gid, uid):
     return _key(bid, 'archive_edit', gid, uid)
 
 
-ARRANGED_EDIT_BLOCKED_TEXT = '该卡在线中，请先完结或撤卡后再修改'
-ARRANGED_EDIT_BLOCKED_HTML = '<b>该卡在线中，请先完结或撤卡后再修改</b>'
+ARRANGED_EDIT_BLOCKED_TEXT = '该卡在线中，请先下卡或撤卡后再修改'
+ARRANGED_EDIT_BLOCKED_HTML = '<b>该卡在线中，请先下卡或撤卡后再修改</b>'
 
 
 async def _has_active_same_name_bank(db, bid, gid, item) -> bool:
