@@ -245,7 +245,6 @@ from .card_face import (
     _voided_card_keyboard,
     _withdraw_confirm_keyboard,
     card_completed_noop,
-    show_card_note,
 )
 from .card_fields import (
     _AMOUNT_NUM,
@@ -346,6 +345,12 @@ from .card_picker import (
     _refresh_picker_panel,
     _remember_picker,
 )
+from .card_reception import (
+    ACK_BARE_MAX_AGE, ACK_REPLY_TEXT, RECEIVED_TOAST, RECEPTION_EMOJIS,
+    _ack_by_notice, _ack_dispatch, _ack_latest, _added_ack_reaction, _b_card_for_message,
+    _chat_is_b_side, _dispatch_card_active, _mark_card_received, _norm_emoji, _reception_blocked,
+    handle_dispatch_ack_text, handle_message_reaction, show_card_note,
+)
 from .card_reminders import (
     WITHDRAW_AUTO_REMIND_MAX,
     WITHDRAW_REMIND_INTERVAL,
@@ -390,11 +395,14 @@ from .card_state import (
     STATUS_WITHDRAW_PENDING,
     card_status as _card_status,
     is_closed as _is_closed,
+    is_received as _is_received,
     is_completed as _is_completed,
     is_dispatched as _is_dispatched,
     is_withdrawn as _is_withdrawn_state,
 )
 from .card_store import (
+    _DISPATCH_TABLE_NEW_COLUMNS,
+    _ensure_dispatch_table,
     _clear_amount_edits,
     _DISPATCH_TABLE_SQL,
     _dispatch_message_card,

@@ -1,10 +1,7 @@
 """Master and copy rendering, inline buttons and status feedback."""
-from contextlib import asynccontextmanager
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
-from . import card_messages as messages
-from ..models import get_db
-from .card_common import _active_pair, _group, _safe_answer_query, logger
+from .card_common import _safe_answer_query, logger
 from .card_day import _card_past_day_cut
 from .card_fields import _card_bank, _mask_card
 from .card_state import (
@@ -251,27 +248,6 @@ async def _card_face_toast(db, bid, gid, pair, original_id) -> str:
         except Exception:
             pass
     return _card_status_toast(card, pending_withdraw=pending, followed_up=followed_up)
-
-
-async def show_card_note(update, context):
-    """Card-face button (merged status · remark, or legacy status/remark buttons): toast the status."""
-    query = update.callback_query
-    if not query or not query.data:
-        return
-    if not _group(update):
-        return await _safe_answer_query(query, messages.GROUP_ONLY, show_alert=True)
-    try:
-        _, pair_id, original_id = query.data.split(':')
-        original_id = int(original_id)
-    except (ValueError, AttributeError):
-        return await _safe_answer_query(query, _CARD_STATUS_TOAST_FALLBACK)
-    gid, bid = update.effective_chat.id, context.bot.id
-    async with asynccontextmanager(get_db)() as db:
-        pair = await _active_pair(db, bid, gid)
-        if not pair or pair['id'] != pair_id:
-            return await _safe_answer_query(query, _CARD_STATUS_TOAST_FALLBACK)
-        toast = await _card_face_toast(db, bid, gid, pair, original_id)
-    await _safe_answer_query(query, toast, show_alert=False)
 
 
 def _b_note_ids(card) -> list:

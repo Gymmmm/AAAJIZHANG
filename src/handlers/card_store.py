@@ -29,20 +29,46 @@ _DISPATCH_TABLE_SQL = (
     'b_chat_id TEXT NOT NULL, b_message_id INTEGER NOT NULL, card_id INTEGER NOT NULL, '
     'created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (b_chat_id, b_message_id))'
 )
+# Columns added for the A-side dispatch acknowledgement (reply 1 to the B dispatch message).
+_DISPATCH_TABLE_NEW_COLUMNS = (
+    ('a_chat_id', 'TEXT'),
+    ('a_notice_message_id', 'INTEGER'),
+    ('acked', 'INTEGER NOT NULL DEFAULT 0'),
+)
 
 
-async def _record_dispatch_message(db, b_chat_id, b_message_id, card_id):
+async def _ensure_dispatch_table(db):
+    """Create sync_dispatch_messages and add the acknowledgement columns to an existing table."""
     from sqlalchemy import text as _sql
     await db.execute(_sql(_DISPATCH_TABLE_SQL))
+    cols = {row[1] for row in (await db.execute(_sql('PRAGMA table_info(sync_dispatch_messages)'))).all()}
+    for name, decl in _DISPATCH_TABLE_NEW_COLUMNS:
+        if name not in cols:
+            try:
+                await db.execute(_sql(f'ALTER TABLE sync_dispatch_messages ADD COLUMN {name} {decl}'))
+            except Exception as exc:  # concurrent migration already added it
+                if 'duplicate column' not in str(exc).lower():
+                    raise
+
+
+async def _record_dispatch_message(db, b_chat_id, b_message_id, card_id,
+                                   a_chat_id=None, a_notice_message_id=None):
+    from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
     await db.execute(_sql(
-        'INSERT OR REPLACE INTO sync_dispatch_messages (b_chat_id, b_message_id, card_id) '
-        'VALUES (:c, :m, :k)'), {'c': str(b_chat_id), 'm': int(b_message_id), 'k': int(card_id)})
+        'INSERT OR REPLACE INTO sync_dispatch_messages '
+        '(b_chat_id, b_message_id, card_id, a_chat_id, a_notice_message_id, acked) '
+        'VALUES (:c, :m, :k, :a, :n, 0)'), {
+            'c': str(b_chat_id), 'm': int(b_message_id), 'k': int(card_id),
+            'a': None if a_chat_id is None else str(a_chat_id),
+            'n': None if a_notice_message_id is None else int(a_notice_message_id),
+        })
 
 
 async def _dispatch_message_card(db, b_chat_id, b_message_id):
     """card_id (A-group original card message id) for a recorded B-group dispatch message, else None."""
     from sqlalchemy import text as _sql
-    await db.execute(_sql(_DISPATCH_TABLE_SQL))
+    await _ensure_dispatch_table(db)
     row = (await db.execute(_sql(
         'SELECT card_id FROM sync_dispatch_messages WHERE b_chat_id = :c AND b_message_id = :m'
     ), {'c': str(b_chat_id), 'm': int(b_message_id)})).first()
@@ -88,3 +114,31 @@ async def _clear_amount_edits(db, bid, gid, original_id):
         if isinstance(value, dict) and value.get('original') == original_id:
             row.value = json.dumps(None)
     await db.flush()
+
+
+async def claim_dispatch(db, b_chat_id, b_message_id):
+    from sqlalchemy import text as _sql
+    res = await db.execute(_sql(
+        'UPDATE sync_dispatch_messages SET acked = 1 '
+        'WHERE b_chat_id = :c AND b_message_id = :m AND acked = 0'
+    ), {'c': str(b_chat_id), 'm': int(b_message_id)})
+    return res.rowcount == 1
+
+
+async def dispatch_for_notice(db, a_chat_id, notice_message_id):
+    from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
+    return (await db.execute(_sql(
+        'SELECT b_chat_id, b_message_id, card_id FROM sync_dispatch_messages '
+        'WHERE a_chat_id = :a AND a_notice_message_id = :n AND acked = 0'
+    ), {'a': str(a_chat_id), 'n': int(notice_message_id)})).first()
+
+
+async def recent_dispatches(db, a_chat_id, floor_s):
+    from sqlalchemy import text as _sql
+    await _ensure_dispatch_table(db)
+    return (await db.execute(_sql(
+        'SELECT b_chat_id, b_message_id, card_id FROM sync_dispatch_messages '
+        'WHERE a_chat_id = :a AND acked = 0 AND created_at >= :f '
+        'ORDER BY created_at DESC, b_message_id DESC'
+    ), {'a': str(a_chat_id), 'f': floor_s})).all()

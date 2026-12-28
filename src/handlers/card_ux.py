@@ -13,6 +13,7 @@ from .card_state import (
     is_completed,
     is_dispatched,
     is_closed,
+    is_received,
     card_status,
 )
 
@@ -203,8 +204,10 @@ def card_status_left_label(
         return COMPLETED_REMARK
     if dispatched or data.get('dispatched'):
         label = '🔵 已派单'
+    elif data.get('received'):
+        label = '🟢 排卡中'
     else:
-        label = '⌛ 排卡中'
+        label = '⚪ 已排卡'
     if data.get('优先') and not card_remark_button_label(data):
         return f'🌟 {label}'
     return label
@@ -283,6 +286,8 @@ def card_status_toast(card, *, pending_withdraw: bool = False, followed_up: bool
     if not isinstance(card, dict):
         return CARD_STATUS_TOAST_FALLBACK
     status = card_status(card, pending_withdraw=pending_withdraw)
+    if status == STATUS_ARRANGED and not is_received(card):
+        return '已排卡，等待接卡'
     if status == STATUS_WITHDRAW_PENDING:
         return '拉停已跟进，等待确认撤卡' if followed_up else '撤卡申请已发送，等待确认'
     return CARD_STATUS_TOASTS.get(status, CARD_STATUS_TOAST_FALLBACK)

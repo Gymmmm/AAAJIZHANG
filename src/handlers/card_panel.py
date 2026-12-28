@@ -97,7 +97,10 @@ def _day_card_line(item) -> str:
         if amt:
             parts.append(amt)
         return f'{icon} ' + ' · '.join(parts)
-    icon = '🔵' if (status == STATUS_DISPATCHED or item.get('dispatched')) else '⏳'
+    if status == STATUS_DISPATCHED or item.get('dispatched'):
+        icon = '🔵'
+    else:
+        icon = '🟢' if item.get('received') else '⚪'
     parts = [name]
     if short_bank:
         parts.append(short_bank)

@@ -18,6 +18,8 @@ PAIKA_ENTRY_TEXT = (
     '· 额度\n\n'
     '30 分钟内有效'
 )
+RECEIVED_TOAST = '已标记接卡'
+ACK_REPLY_TEXT = '1'
 DISPATCH_NOTIFIED_TEXT = '✅ 已通知派单'
 
 INVALID_CARD = '卡片无效'
@@ -129,7 +131,7 @@ def dispatch_notice(region, amount):
 
 def check_notice(amount, fallback=None):
     text = (f'<b>查账通知</b>\n\n入账金额：<b>{_h(amount)}</b>\n'
-            '<blockquote>请核实到账，水单稍后补发</blockquote>')
+            '<blockquote>请核实到账</blockquote>')
     if fallback is not None:
         text += f'\n{_h(fallback)}'
     return text

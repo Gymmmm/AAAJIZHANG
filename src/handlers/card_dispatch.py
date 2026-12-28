@@ -327,13 +327,15 @@ async def relay_b_card_reply(update, context):
             return
         notice = card.get('notice') or original_id
         try:
-            await context.bot.send_message(
+            a_notice_msg = await context.bot.send_message(
                 chat_id=a_gid, text=relay, reply_to_message_id=notice,
                 allow_sending_without_reply=True, parse_mode=HTML)
         except TelegramError:
             return
         await _write(db, receipt, {'id': pair['id']})
-        await _record_dispatch_message(db, gid, msg.message_id, original_id)
+        await _record_dispatch_message(
+            db, gid, msg.message_id, original_id, a_chat_id=a_gid,
+            a_notice_message_id=getattr(a_notice_msg, 'message_id', None))
         changed_card = False
         if not _is_dispatched(card) or (card.get('data') or {}).get('优先'):
             mark_dispatched(card, time.time())

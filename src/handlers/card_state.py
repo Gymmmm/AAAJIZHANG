@@ -110,3 +110,16 @@ def mark_arranged(card, note_id, note_media, now):
     card['notes'] = notes
     card['arranged_at'] = now
     card['note_media'] = note_media
+
+
+def is_received(card) -> bool:
+    """True once the arranged card was marked as taken by the receiving side."""
+    if not isinstance(card, dict):
+        return False
+    return bool(card.get('received') or (card.get('data') or {}).get('received'))
+
+
+def mark_received(card, now):
+    card['data'] = dict(card.get('data') or {}, received=True)
+    card['received'] = True
+    card['received_at'] = card.get('received_at') or now
