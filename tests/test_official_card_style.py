@@ -98,7 +98,7 @@ def test_day_panels_have_blank_line_after_title():
     text = group_sync._day_confirm_view('p', 1, undispatched, 'wd')[0]
     assert text.startswith('<b>🛑 撤卡确认</b>\n\n'), text
     import inspect
-    src = inspect.getsource(group_sync)
+    src = inspect.getsource(group_sync.day_amount_preset)
     assert "<b>✏️ 自定义额度</b>\\n\\n{ident}\\n请回复本条输入新额度" in src
 
 
@@ -114,8 +114,11 @@ def test_all_callback_toasts_have_no_trailing_period_and_no_remark_amount_wordin
     import ast
     import pathlib
     root = pathlib.Path(group_sync.__file__).parent
-    for name in ('group_sync.py', 'card_ux.py'):
-        src = (root / name).read_text()
+    sources = []
+    for path in [root / 'group_sync.py', *sorted(root.glob('card_*.py'))]:
+        name = path.name
+        src = path.read_text()
+        sources.append(src)
         assert '备注额度' not in src or all(
             '备注额度' in line and line.strip().startswith('#') or '"""' in line
             for line in src.splitlines() if '备注额度' in line), name
@@ -127,6 +130,6 @@ def test_all_callback_toasts_have_no_trailing_period_and_no_remark_amount_wordin
                     for sub in ast.walk(node.args[1]):
                         if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
                             assert not sub.value.endswith('。'), (name, node.lineno, sub.value)
-    src = pathlib.Path(group_sync.__file__).read_text()
+    src = '\n'.join(sources)
     assert "f'额度：{amount}'" not in src
     assert "f'已改为 {amount}'" in src

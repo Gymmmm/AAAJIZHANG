@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from src.models import Base, SystemConfig
+from src.handlers import card_withdraw
 from src.handlers import group_sync, operator
 from config import config
 
@@ -2175,6 +2176,21 @@ class YamV3Tests(DailyCardInteractiveTests):
         self.assertEqual(banks_arch['建设银行'], '8万内')
         self.assertIn(banks_arch['工商银行'], ('5万内', '12万内'))
 
+    def _watch_reminder(self):
+        """Signal only after the real reminder operation has persisted its result."""
+        import asyncio
+
+        finished = asyncio.Event()
+        send = card_withdraw._send_one_withdraw_reminder
+
+        async def observe(*args, **kwargs):
+            result = await send(*args, **kwargs)
+            finished.set()
+            return result
+
+        self.enterContext(patch.object(card_withdraw, '_send_one_withdraw_reminder', observe))
+        return finished
+
     # 2. 2-minute B-group withdrawal reminder loop + confirm from reminder + stop immediately
     async def test_v3_withdraw_reminder_loop_and_confirm_from_reminder(self):
         import asyncio
@@ -2188,11 +2204,12 @@ class YamV3Tests(DailyCardInteractiveTests):
         self.bot.send_message = AsyncMock(side_effect=_send_msg)
         self.bot.edit_message_reply_markup = AsyncMock()
         self.bot.edit_message_text = AsyncMock()
-        with patch.object(group_sync, 'WITHDRAW_REMIND_INTERVAL', 0.05):
+        finished = self._watch_reminder()
+        with patch.object(card_withdraw, 'WITHDRAW_REMIND_INTERVAL', 0.05):
             upd, q = self.cb(f"yamcardwdok:{card['id']}:{original_id}", card['notice'])
             await group_sync.confirm_withdraw_card(upd, self.ctx)
             # Wait for at least 1 reminder to fire
-            await asyncio.sleep(0.12)
+            await asyncio.wait_for(finished.wait(), timeout=3)
             reminders = [c.kwargs for c in self.bot.send_message.call_args_list
                          if c.kwargs.get('chat_id') == -2 and '撤卡通知' in (c.kwargs.get('text') or '') and c.kwargs.get('reply_to_message_id') == 901]
             self.assertGreaterEqual(len(reminders), 1, self.bot.send_message.call_args_list)
@@ -2237,10 +2254,11 @@ class YamV3Tests(DailyCardInteractiveTests):
             })
             await db.commit()
         self.bot.send_message = AsyncMock(return_value=NS(message_id=985))
-        with patch.object(group_sync, 'WITHDRAW_REMIND_INTERVAL', 0.05):
+        finished = self._watch_reminder()
+        with patch.object(card_withdraw, 'WITHDRAW_REMIND_INTERVAL', 0.05):
             recovered = await group_sync.recover_withdraw_reminders(self.bot)
             self.assertEqual(recovered, 1)
-            await asyncio.sleep(0.08)
+            await asyncio.wait_for(finished.wait(), timeout=3)
             reminders = [c.kwargs for c in self.bot.send_message.call_args_list
                          if c.kwargs.get('chat_id') == -2 and '撤卡通知' in (c.kwargs.get('text') or '')]
             self.assertGreaterEqual(len(reminders), 1, self.bot.send_message.call_args_list)

@@ -14,6 +14,7 @@ from telegram.error import BadRequest, TimedOut
 
 from src.models import SystemConfig
 from src.models import database as db_mod
+from src.handlers import card_withdraw
 from src.handlers import group_sync
 from tests.test_card_ux_v3 import CardUxV3Tests, FakeBot, make_query
 
@@ -147,17 +148,17 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         reminder_ids = list(req.get('reminder_msg_ids') or [])
         # the clicked notice itself and one B copy can no longer be edited
         self.bot.fail_edit_markup_ids = {notice_mid, 827}
-        orig = group_sync._mark_card_withdrawn
+        orig = card_withdraw._mark_card_withdrawn
 
         async def exploding(*a, **kw):
             await orig(*a, **kw)
             raise RuntimeError('deleted copy')
-        group_sync._mark_card_withdrawn = exploding
+        card_withdraw._mark_card_withdrawn = exploding
         try:
             u, q = make_query(self.bot, self.b_gid, reminder_ids[0], f'yampause:{ident}')
             await group_sync.confirm_pause(u, self.ctx)
         finally:
-            group_sync._mark_card_withdrawn = orig
+            card_withdraw._mark_card_withdrawn = orig
         self.assertEqual(q.answers[-1][0], '已撤卡')
         self.assertTrue((await self._pause(ident))['confirmed'])
         self.assertEqual(self._markup_text(self.b_gid, reminder_ids[0]), '🔴 已撤卡')

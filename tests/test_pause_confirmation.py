@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 from telegram.error import TelegramError
-from src.handlers import group_sync as sync
+from src.handlers import card_withdraw as sync
 
 
 class PauseTests(unittest.IsolatedAsyncioTestCase):
