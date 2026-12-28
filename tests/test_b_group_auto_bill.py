@@ -155,16 +155,15 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Decimal(str(last.amount)), Decimal('32000.5') if '32000.5' in text else Decimal('32000'))
             self.assertEqual(float(last.exchange_rate), 8.5)
             card = await self.card(oid)
-            self.assertTrue(card.get('completed'), text)
-            self.assertEqual(btn_texts(self.last_markup(A, oid)), [['🟣 已完结 · 5万内']])
-            self.assertEqual(btn_texts(self.last_markup(B, b_mid)), [['🟣 已完结 · 5万内']])
+            self.assertFalse(card.get('completed'), text)
             a = self.a_texts()
             self.assertTrue(any('32000' in t and '查账通知' not in t and '派单通知' not in t for t in a), a)
             notices = [s for s in self.sent if s.get('chat_id') == A and '查账通知' in (s.get('text') or '')]
             self.assertEqual(len(notices), 1)
             self.assertEqual(notices[0]['reply_to_message_id'], oid)
             amt = '32000.5' if '32000.5' in text else '32000'
-            self.assertEqual(notices[0]['text'], f'📢 查账通知\n张自尧 +{amt}\n注意查账，稍等补发水单')
+            self.assertEqual(notices[0]['text'], f'<b>📢 查账通知</b>\n入账 {amt}，请核实到账，水单稍后补发')
+            self.assertNotIn('+', notices[0]['text'])
             self.assertFalse(any('派单通知' in t for t in a))
         async with self.sessions() as db:
             self.assertEqual(len((await db.scalars(select(Transaction).where(Transaction.group_id == B))).all()), 0)
@@ -177,8 +176,9 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
         await self.send(B, '+32000', reply_to=901)
         edits = [c for c in self.bot.edit_message_text.await_args_list if c.kwargs.get('message_id') == 4444]
         self.assertTrue(edits)
-        self.assertIn('🟣', str(edits[-1].kwargs.get('reply_markup').inline_keyboard[0][0].text)
-                      + edits[-1].kwargs.get('text', ''))
+        # +amount does NOT auto-complete; card remains online in 当日排卡
+        self.assertIn('⏳ 张自尧', edits[-1].kwargs.get('text', ''))
+        self.assertNotIn('🟣', edits[-1].kwargs.get('text', ''))
 
     # (b)
     async def test_plain_amount_still_only_dispatches(self):
@@ -212,7 +212,7 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_closed_states_do_not_bill(self):
         cases = [dict(completed=True), dict(withdrawn=True), dict(pending=True), dict(voided=True)]
-        expect = ['该卡已完结', '该卡已撤卡', '该卡撤卡待确认，暂不入账', '该卡已作废']
+        expect = ['该卡已完结', '该卡已撤卡', '撤卡待确认，本笔未入账，请人工核对。', '该卡已作废']
         for i, (kw, want) in enumerate(zip(cases, expect)):
             oid, b_mid = 771 + i, 901 + i
             await self.seed(oid=oid, b_mid=b_mid, **kw)
@@ -220,12 +220,12 @@ class BGroupAutoBillTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.deposits(), [], kw)
             self.assertIn(want, self.b_texts(), (kw, self.b_texts()))
             self.assertFalse(any('查账通知' in t for t in self.a_texts()))
-        # second +amount on a card completed by the first one
+        # +amount no longer auto-completes; a second distinct +amount reply on the same online card also bills
         await self.seed(oid=780, b_mid=910)
-        await self.send(B, '+32000', reply_to=910)
-        await self.send(B, '+32000', reply_to=910)
-        self.assertEqual(len(await self.deposits()), 1)
-        self.assertIn('该卡已完结', self.b_texts())
+        await self.send(B, '+32000', reply_to=910, mid=8001)
+        await self.send(B, '+15000', reply_to=910, mid=8002)
+        self.assertEqual(len(await self.deposits()), 2)
+        self.assertFalse((await self.card(780)).get('completed'))
 
     # (d)
     async def test_standalone_plus_in_b_is_ignored(self):

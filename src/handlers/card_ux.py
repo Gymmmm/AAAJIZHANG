@@ -7,7 +7,7 @@ HTML = 'HTML'
 # ---------- Business statuses ----------
 STATUS_ARRANGED = 'arranged'                  # ⌛ 排卡中
 STATUS_DISPATCHED = 'dispatched'              # 🔵 已派单
-STATUS_WITHDRAW_PENDING = 'withdraw_pending'  # 🛑 撤卡待确认
+STATUS_WITHDRAW_PENDING = 'withdraw_pending'  # 🛑 撤卡待确认（业务状态，卡面按钮保留原卡态）
 STATUS_WITHDRAWN = 'withdrawn'                # 🔴 已撤卡
 STATUS_COMPLETED = 'completed'                # 🟣 已完结
 STATUS_VOIDED = 'voided'                      # 🚫 已作废
@@ -27,10 +27,10 @@ ARRANGE_NOTICE_TEXT = '📢 排卡通知\n已发出卡信息，请等待派单'
 # State-change guard toast (short plain text, no emoji/period)
 STATE_CHANGED_TOAST = '状态已变化，已为你刷新'
 
-# Legacy fallback templates when card metadata is absent
-WITHDRAW_SENT_TEXT = '撤卡通知已发送，等待确认撤卡'
-WITHDRAW_SENT_HTML = '<b>⛔️ 紧急撤卡通知已发送</b>\n等待确认撤卡，原消息未删除。'
-WITHDRAW_NOTICE_HTML = '<b>⛔️ 紧急撤卡，请立即确认</b>'
+# Compact 2-line templates (never mention group labels or syncing)
+WITHDRAW_SENT_TEXT = '撤卡申请已发送，等待确认'
+WITHDRAW_SENT_HTML = '<b>🛑 撤卡申请已发送</b>\n等待确认'
+WITHDRAW_NOTICE_HTML = '<b>🛑 撤卡通知</b>\n请求撤卡，确认撤卡请点击确认'
 
 # ---------- Short bank names (max 4 chars for narrow mobile buttons) ----------
 _SHORT_BANK_EXACT = {
@@ -77,7 +77,6 @@ def short_bank_name(bank: str) -> str:
         return ''
     if raw in _SHORT_BANK_EXACT:
         return _SHORT_BANK_EXACT[raw]
-    # Check suffix/substring exact keys for common prefixes like "中国工商银行股份有限公司"
     cleaned = re.sub(r'(?:股份有限公司|有限公司)$', '', raw).strip()
     if cleaned in _SHORT_BANK_EXACT:
         return _SHORT_BANK_EXACT[cleaned]
@@ -95,6 +94,27 @@ def short_bank_name(bank: str) -> str:
     if cleaned.endswith('银行') and len(cleaned) > 2:
         cleaned = cleaned[:-2]
     return cleaned[:4]
+
+
+def card_last4(card_num: str) -> str:
+    """Return last 4 digits of a card number, or empty string if fewer than 4 digits."""
+    digits = re.sub(r'\D', '', str(card_num or ''))
+    return digits[-4:] if len(digits) >= 4 else ''
+
+
+def card_ident_line(data) -> str:
+    """Format '<姓名> · <银行简称> · 尾号 <后4位>' (omitting missing parts)."""
+    data = data or {}
+    name = str(data.get('姓名') or '未命名').strip() or '未命名'
+    bank_raw = str(data.get('银行') or data.get('开户行') or '').strip()
+    bank = short_bank_name(bank_raw)
+    tail = card_last4(data.get('卡号') or '')
+    parts = [name]
+    if bank:
+        parts.append(bank)
+    if tail:
+        parts.append(f'尾号 {tail}')
+    return ' · '.join(parts)
 
 
 def compact_amount(amount: str) -> str:
@@ -198,7 +218,12 @@ def card_status_left_label(
     pending_withdraw: bool = False,
     voided: bool = False,
 ) -> str:
-    """Left-hand status button. Status only; remark stays on the right."""
+    """Status label for card-face button.
+
+    - Terminal states (🔴 已撤卡 / 🟣 已完结 / 🚫 已作废): status only, no star.
+    - Active states during withdrawal/pause pending: retain underlying state
+      (⌛ 排卡中 or 🔵 已派单) so operators always see whether the card was dispatched.
+    """
     data = data or {}
     if voided or data.get('voided'):
         return VOIDED_REMARK
@@ -206,9 +231,7 @@ def card_status_left_label(
         return WITHDRAWN_REMARK
     if completed or data.get('completed'):
         return COMPLETED_REMARK
-    if pending_withdraw or data.get('pending_withdraw'):
-        label = '🛑 撤卡待确认'
-    elif dispatched or data.get('dispatched'):
+    if dispatched or data.get('dispatched'):
         label = '🔵 已派单'
     else:
         label = '⌛ 排卡中'
@@ -226,15 +249,22 @@ def card_merged_button_label(
     pending_withdraw: bool = False,
     voided: bool = False,
 ) -> str:
-    """Single card-face button: status, plus remark/limit after ' · ' when present.
+    """Single card-face button: status, plus remark/limit after ' · ' when active.
 
-    With remark:    '{状态} · {备注}'  (priority: '{状态} · 🌟{备注}')
-    Without remark: '{状态}'          (priority: '🌟 {状态}')
+    Terminal states: '🔴 已撤卡' / '🟣 已完结' / '🚫 已作废' (no 🌟, no amount).
+    Active with remark:    '{状态} · {备注}'  (priority: '{状态} · 🌟{备注}')
+    Active without remark: '{状态}'          (priority: '🌟 {状态}')
     """
     data = data or {}
+    if voided or data.get('voided'):
+        return VOIDED_REMARK
+    if withdrawn or data.get('withdrawn'):
+        return WITHDRAWN_REMARK
+    if completed or data.get('completed'):
+        return COMPLETED_REMARK
     status = card_status_left_label(
-        data, withdrawn=withdrawn, completed=completed, dispatched=dispatched,
-        pending_withdraw=pending_withdraw, voided=voided,
+        data, withdrawn=False, completed=False, dispatched=dispatched,
+        pending_withdraw=pending_withdraw, voided=False,
     )
     if status.startswith('🌟 '):
         status = status[2:]
@@ -270,7 +300,7 @@ def card_status_button_row(
 CARD_STATUS_TOASTS = {
     STATUS_ARRANGED: '排卡中，等待派单',
     STATUS_DISPATCHED: '已派单，等待回款',
-    STATUS_WITHDRAW_PENDING: '撤卡确认中，请稍候',
+    STATUS_WITHDRAW_PENDING: '撤卡申请已发送，等待确认。',
     STATUS_WITHDRAWN: '该卡已撤卡，如需继续请重新排卡',
     STATUS_COMPLETED: '该卡已完结，如需继续请重新排卡',
     STATUS_VOIDED: '该卡已作废',
@@ -278,11 +308,13 @@ CARD_STATUS_TOASTS = {
 CARD_STATUS_TOAST_FALLBACK = '状态已更新'
 
 
-def card_status_toast(card, *, pending_withdraw: bool = False) -> str:
+def card_status_toast(card, *, pending_withdraw: bool = False, followed_up: bool = False) -> str:
     """Short status toast shown when the card-face button is clicked."""
     if not isinstance(card, dict):
         return CARD_STATUS_TOAST_FALLBACK
     status = card_status(card, pending_withdraw=pending_withdraw)
+    if status == STATUS_WITHDRAW_PENDING:
+        return '拉停已跟进，等待确认撤卡。' if followed_up else '撤卡申请已发送，等待确认。'
     return CARD_STATUS_TOASTS.get(status, CARD_STATUS_TOAST_FALLBACK)
 
 
@@ -298,26 +330,54 @@ def card_status_button_label(
         data, withdrawn=withdrawn, completed=completed, dispatched=dispatched)
 
 
-def withdraw_notice_html(summary: str = '', *, dispatched: bool = False, followed_up: bool = False) -> str:
-    """Tier 1 (dispatched, two-step) or Tier 2 (arranged, one-step) withdrawal notice."""
+def withdraw_notice_html(
+    summary: str = '',
+    *,
+    dispatched: bool = False,
+    followed_up: bool = False,
+    fallback_ident: str = '',
+) -> str:
+    """Compact 2-line withdrawal/pause notice (replying to original card).
+
+    Only appends fallback_ident when the message cannot reply to the original card.
+    """
     if dispatched and followed_up:
-        lines = ['🚨 等待撤卡结果', '确认已停止后，再点击下方按钮']
+        title, body = '🟡 拉停跟进中', '确认已拉停后再点击确认撤卡'
     elif dispatched:
-        lines = ['🚨 紧急撤卡通知', '此卡已派单，请立即跟进停止']
+        title, body = '🚨 拉停通知', '该卡已派单，请核实能否拉停'
     else:
-        lines = ['⛔️ 紧急撤卡，请立即确认']
-    summary = str(summary or '').strip()
-    if summary:
-        lines.append(h(summary))
-    return '<b>' + lines[0] + '</b>' + ''.join('\n' + x for x in lines[1:])
+        title, body = '🛑 撤卡通知', '请求撤卡，确认撤卡请点击确认'
+    ident = str(fallback_ident or '').strip()
+    if ident:
+        return f'<b>{title}</b>\n{body}\n{h(ident)}'
+    return f'<b>{title}</b>\n{body}'
 
 
-def withdraw_done_html(summary: str = '') -> str:
-    """Withdrawal notice after confirmation (edited in place, never deleted)."""
-    summary = str(summary or '').strip()
-    if summary:
-        return f'<b>{WITHDRAWN_REMARK}</b>\n{h(summary)}'
-    return f'<b>{WITHDRAWN_REMARK}</b>'
+def withdraw_sent_html(
+    *,
+    dispatched: bool = False,
+    followed_up: bool = False,
+    fallback_ident: str = '',
+) -> str:
+    """Compact 2-line A-side receipt for withdrawal/pause request."""
+    if dispatched and followed_up:
+        title, body = '🟡 拉停跟进中', '等待确认已拉停'
+    elif dispatched:
+        title, body = '🚨 拉停申请已发送', '等待确认'
+    else:
+        title, body = '🛑 撤卡申请已发送', '等待确认'
+    ident = str(fallback_ident or '').strip()
+    if ident:
+        return f'<b>{title}</b>\n{body}\n{h(ident)}'
+    return f'<b>{title}</b>\n{body}'
+
+
+def withdraw_done_html(summary: str = '', *, fallback_ident: str = '') -> str:
+    """Compact 2-line withdrawal confirmed notice (edited in place, never deleted)."""
+    ident = str(fallback_ident or '').strip()
+    if ident:
+        return f'<b>{WITHDRAWN_REMARK}</b>\n撤卡已确认\n{h(ident)}'
+    return f'<b>{WITHDRAWN_REMARK}</b>\n撤卡已确认'
 
 
 def card_expired_button_label(data) -> str:

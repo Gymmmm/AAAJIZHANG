@@ -55,7 +55,7 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         await self._seed_card(oid=774, name='杨麒麟', bank='工商银行', amount='10万内', b_mid=827)
         u, q = make_query(self.bot, self.a_gid, 886, f'yamdaywdok:{self.pair_id}:774')
         await group_sync.confirm_day_withdraw(u, self.ctx)
-        notices = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '紧急撤卡' in m.get('text', '')]
+        notices = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '撤卡通知' in m.get('text', '')]
         self.assertEqual(len(notices), 1)
         ident = notices[0]['reply_markup'].inline_keyboard[0][0].callback_data.removeprefix('yampause:')
         # one reminder, like the live reminder 900
@@ -94,14 +94,14 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(q.answers[-1][0], '已撤卡')
         receipts = self._a_receipts()
         self.assertEqual(len(receipts), 1)
-        self.assertEqual(receipts[0]['text'], '🔴 杨麒麟 · 工商银行 已撤卡')
+        self.assertTrue(receipts[0]['text'].startswith('<b>🔴 已撤卡</b>\n撤卡已确认\n杨麒麟 · 工行'))
         self.assertIsNone(receipts[0].get('reply_to_message_id'))
         self.assertTrue((await self._pause(ident))['confirmed'])
         card = await self._card()
         self.assertTrue(card.get('withdrawn') or card['data'].get('withdrawn'))
         # A master card, B copy, B notice + reminder all show 🔴 已撤卡
-        self.assertEqual(self._markup_text(self.a_gid, 774), '🔴 已撤卡 · 10万内')  # seeded A master card id == oid
-        self.assertEqual(self._markup_text(self.b_gid, 827), '🔴 已撤卡 · 10万内')
+        self.assertEqual(self._markup_text(self.a_gid, 774), '🔴 已撤卡')  # seeded A master card id == oid
+        self.assertEqual(self._markup_text(self.b_gid, 827), '🔴 已撤卡')
         for mid in [notice_mid] + reminder_ids:
             self.assertEqual(self._markup_text(self.b_gid, mid), '🔴 已撤卡')
 
@@ -124,7 +124,7 @@ class WithdrawConfirmDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(q.answers[-1][0], '已撤卡')
         self.assertTrue((await self._pause(ident))['confirmed'])
         edited = [e for e in self.bot.edited_texts if e['chat_id'] == self.a_gid and e['message_id'] == a_notice]
-        self.assertEqual(edited[-1]['text'], '🔴 杨麒麟 · 工商银行 已撤卡')
+        self.assertTrue(edited[-1]['text'].startswith('<b>🔴 已撤卡</b>\n撤卡已确认\n杨麒麟 · 工行'))
 
     async def test_total_delivery_failure_keeps_pending_and_logs(self):
         ident, notice_mid = await self._pending_withdraw()

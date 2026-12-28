@@ -194,12 +194,17 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card_ux.card_status_button_row(d, dispatched=True), ['🔵 已派单 · 5万内'])
         self.assertEqual(card_ux.card_status_button_row({'金额': '5万内', '备注': '🎀1', '优先': True}, dispatched=True),
                          ['🔵 已派单 · 🌟5万内 🎀1'])
-        self.assertEqual(card_ux.card_status_button_row(d, completed=True), ['🟣 已完结 · 5万内'])
-        self.assertEqual(card_ux.card_status_button_row(d, withdrawn=True), ['🔴 已撤卡 · 5万内'])
+        # Terminal states strip 🌟 and amount
+        self.assertEqual(card_ux.card_status_button_row(d, completed=True), ['🟣 已完结'])
+        self.assertEqual(card_ux.card_status_button_row(d, withdrawn=True), ['🔴 已撤卡'])
+        self.assertEqual(card_ux.card_status_button_row({'金额': '5万内', '优先': True}, completed=True), ['🟣 已完结'])
+        self.assertEqual(card_ux.card_status_button_row({'金额': '5万内', '优先': True}, withdrawn=True), ['🔴 已撤卡'])
         self.assertEqual(card_ux.card_status_button_row({}, completed=True), ['🟣 已完结'])
         self.assertEqual(card_ux.card_status_button_row({'优先': True}), ['🌟 ⌛ 排卡中'])
-        self.assertEqual(card_ux.card_status_button_row(d, pending_withdraw=True), ['🛑 撤卡待确认 · 5万内'])
-        self.assertEqual(card_ux.card_status_button_row(d, voided=True), ['🚫 已作废 · 5万内'])
+        # Pending withdraw retains underlying card state (⌛ 排卡中 / 🔵 已派单)
+        self.assertEqual(card_ux.card_status_button_row(d, pending_withdraw=True), ['⌛ 排卡中 · 5万内'])
+        self.assertEqual(card_ux.card_status_button_row(d, dispatched=True, pending_withdraw=True), ['🔵 已派单 · 5万内'])
+        self.assertEqual(card_ux.card_status_button_row(d, voided=True), ['🚫 已作废'])
         # A and B keyboards have identical button text
         a_kb = group_sync._card_keyboard(self.pair_id, 771, arranged=True, data=d, dispatched=True)
         b_kb = group_sync._b_note_keyboard(self.pair_id, 771, d, dispatched=True)
@@ -207,8 +212,8 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(btn_texts(a_kb), [['🔵 已派单 · 5万内']])
         done_a = group_sync._card_keyboard(self.pair_id, 771, arranged=True, data=d, completed=True)
         done_b = group_sync._b_note_keyboard(self.pair_id, 771, d, completed=True)
-        self.assertEqual(btn_texts(done_a), [['🟣 已完结 · 5万内']])
-        self.assertEqual(btn_texts(done_b), [['🟣 已完结 · 5万内']])
+        self.assertEqual(btn_texts(done_a), [['🟣 已完结']])
+        self.assertEqual(btn_texts(done_b), [['🟣 已完结']])
 
     async def test_safe_answer_query_ignores_old_query(self):
         async def boom(*args, **kwargs):
@@ -242,7 +247,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(btn_texts(q_vp.markup_edits[-1]), [['✅ 确认作废', '❌ 取消']])
         u_vo, q_vo = make_query(self.bot, self.a_gid, 702, f'yamcardvoidok:{self.pair_id}:702')
         await group_sync.confirm_void_card(u_vo, self.ctx)
-        self.assertEqual(btn_texts(q_vo.markup_edits[-1]), [['🚫 已作废 · 5万内']])
+        self.assertEqual(btn_texts(q_vo.markup_edits[-1]), [['🚫 已作废']])
         self.assertTrue(any(m.get('text') == '请重新发送图片和资料' for m in self.bot.sent))
 
     async def test_b_group_strict_dispatch_auto_transitions_and_blocks_chat_and_closed(self):
@@ -307,27 +312,27 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before_a_sent, after_a_sent)  # zero extra A receipt!
         a_done = [e for e in self.bot.edited_markups if e['chat_id'] == self.a_gid and e['message_id'] == 775]
         b_done = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == 905]
-        self.assertEqual(a_done[-1]['reply_markup'].inline_keyboard[0][0].text, '🟣 已完结 · 10万内')
-        self.assertEqual(b_done[-1]['reply_markup'].inline_keyboard[0][0].text, '🟣 已完结 · 10万内')
+        self.assertEqual(a_done[-1]['reply_markup'].inline_keyboard[0][0].text, '🟣 已完结')
+        self.assertEqual(b_done[-1]['reply_markup'].inline_keyboard[0][0].text, '🟣 已完结')
 
-        # Emergency withdraw dispatched 张自尧 -> Tier 1 🚨 notice in B
+        # Emergency withdraw dispatched 张自尧 -> compact 2-line 🚨 拉停通知 in B
         u_w, q_w = make_query(self.bot, self.a_gid, 6001, f'yamdaywdok:{self.pair_id}:771')
         await group_sync.confirm_day_withdraw(u_w, self.ctx)
-        b_notices = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '紧急撤卡' in m.get('text', '')]
+        b_notices = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '拉停' in m.get('text', '')]
         self.assertEqual(len(b_notices), 1)
-        self.assertIn('🚨 紧急撤卡通知', b_notices[0]['text'])
-        self.assertIn('此卡已派单，请立即跟进停止', b_notices[0]['text'])
+        self.assertIn('🚨 拉停通知', b_notices[0]['text'])
+        self.assertIn('该卡已派单，请核实能否拉停', b_notices[0]['text'])
         ident = b_notices[0]['reply_markup'].inline_keyboard[0][0].callback_data.split(':', 1)[1]
 
-        # While 🛑 撤卡待确认, backend STRICTLY blocks ✅ 完结!
+        # While pending withdraw, backend STRICTLY blocks 完结!
         u_blk, q_blk = make_query(self.bot, self.a_gid, 6001, f'yamdaydoneok:{self.pair_id}:771')
         await group_sync.confirm_day_complete(u_blk, self.ctx)
         self.assertEqual(q_blk.answers[-1][0], '撤卡确认中，暂不可手动完结')
 
-        # [🔔 再催一次] sends a second B reminder and NEVER deletes the first!
+        # [🔔 再次提醒] sends a second B reminder and NEVER deletes the first!
         u_rem, q_rem = make_query(self.bot, self.a_gid, 6001, f'yamdayremind:{self.pair_id}:771')
         await group_sync.day_remind_withdraw(u_rem, self.ctx)
-        b_notices2 = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '紧急撤卡' in m.get('text', '')]
+        b_notices2 = [m for m in self.bot.sent if m['chat_id'] == self.b_gid and '拉停' in m.get('text', '')]
         self.assertEqual(len(b_notices2), 2)
         self.assertEqual(len(self.bot.deleted), 0)
 
@@ -336,7 +341,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         await group_sync.confirm_pause(u_cf, self.ctx)
         a_wd_receipts = [m for m in self.bot.sent if m['chat_id'] == self.a_gid and '已撤卡' in m.get('text', '')]
         self.assertEqual(len(a_wd_receipts), 1)
-        self.assertEqual(a_wd_receipts[0]['text'], '🔴 张自尧 · 湖北农村信用社 已撤卡')
+        self.assertEqual(a_wd_receipts[0]['text'], '<b>🔴 已撤卡</b>\n撤卡已确认')
         for b_msg in b_notices2:
             edits = [e for e in self.bot.edited_markups if e['chat_id'] == self.b_gid and e['message_id'] == b_msg['message_id']]
             self.assertEqual(edits[-1]['reply_markup'].inline_keyboard[0][0].text, '🔴 已撤卡')
@@ -358,9 +363,10 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('📋 当日排卡', q_fin.edits[-1]['text'])
         self.assertNotIn('📁 已结束', q_fin.edits[-1]['text'])
         self.assertEqual(btn_texts(q_fin.edits[-1]['reply_markup']), [
-            ['⌛ 排卡中', '杨麒麟｜工行'],
-            ['🟣 已完结', '张自尧｜湖北农信'],
-            ['收起'],
+            ['🌟 优先派单', '✏️ 修改额度'],
+            ['📩 重新发送', '📄 入金完成'],
+            ['📌 撤卡请求'],
+            ['🔄 重新排卡', '收起'],
         ])
 
         # Open closed card panel -> [📤 重新排卡]
@@ -379,9 +385,9 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         # ✏️ 改额 -> 其他 sends inline [❌ 取消], tapping deletes prompt
         u_ao, q_ao = make_query(self.bot, self.a_gid, 6100, f'yamdayset:{self.pair_id}:781:other')
         await group_sync.day_amount_preset(u_ao, self.ctx)
-        prompt_msgs = [m for m in self.bot.sent if '✏️ 改额' in m.get('text', '')]
+        prompt_msgs = [m for m in self.bot.sent if '✏️ 自定义额度' in m.get('text', '')]
         self.assertEqual(len(prompt_msgs), 1)
-        self.assertEqual(btn_texts(prompt_msgs[0]['reply_markup']), [['❌ 取消']])
+        self.assertEqual(btn_texts(prompt_msgs[0]['reply_markup']), [['‹ 返回', '取消']])
         u_ac, q_ac = make_query(self.bot, self.a_gid, prompt_msgs[0]['message_id'], f'yamdayamtcancel:{self.pair_id}:781')
         await group_sync.day_amount_cancel(u_ac, self.ctx)
         self.assertTrue(any(d['message_id'] == prompt_msgs[0]['message_id'] for d in self.bot.deleted))
@@ -425,10 +431,9 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x['data']['姓名'] for x in active], ['优先卡', '普通卡'])
         self.assertEqual(len(finished), 0)
         hdr = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('⌛排卡中 2', hdr)
-        self.assertNotIn('🔵已派单', hdr)
+        self.assertIn('⏳ 排卡中 2　🔵 已派单 0', hdr)
         self.assertNotIn('旧在线', hdr)
-        self.assertNotIn('🛑撤卡待确认', hdr)
+        self.assertNotIn('已结束', hdr)
 
     async def test_amount_preset_and_plain_number_other_and_record_only_then_arrange(self):
         await self._seed_card(oid=820, name='测试卡', bank='中国建设银行', amount='5万内', b_mid=920, arranged=True)
@@ -487,7 +492,7 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(x['original'], x['status']) for x in active], [(774, 'arranged')])
         self.assertIn(770, [x['original'] for x in finished])
         header = group_sync._arranged_today_text(start, end, items)
-        self.assertIn('⌛排卡中 1', header)
+        self.assertIn('⏳ 排卡中 1　🔵 已派单 0', header)
         self.assertNotIn('张自尧', ''.join(group_sync._day_row_label(i, x) for i, x in enumerate(active, 1)))
 
     async def test_latest_dispatched_duplicate_shows_dispatched_only(self):
@@ -525,14 +530,15 @@ class CardUxV3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(x['original'], x['status']) for x in finished], [(770, 'completed')])
         kb = group_sync._day_list_keyboard(self.pair_id, items, 0)
         self.assertEqual(btn_texts(kb), [
-            ['⌛ 排卡中', '杨麒麟｜工行'],
-            ['🟣 已完结', '张自尧｜湖北农信'],
-            ['收起'],
+            ['🌟 优先派单', '✏️ 修改额度'],
+            ['📩 重新发送', '📄 入金完成'],
+            ['📌 撤卡请求'],
+            ['🔄 重新排卡', '收起'],
         ])
-        self.assertEqual(group_sync._arranged_today_text(start, end, items).splitlines()[-1], '⌛排卡中 1 · 🟣已完结 1')
-        for row in kb.inline_keyboard[:2]:
-            self.assertEqual(row[0].callback_data, row[1].callback_data)
-            self.assertTrue(row[0].callback_data.startswith('yamdaypanel:'))
+        body = group_sync._arranged_today_text(start, end, items)
+        self.assertIn('⏳ 杨麒麟 · 工行 · 10万内', body)
+        self.assertIn('已结束　1', body)
+        self.assertIn('🟣 张自尧 · 湖北农信 · 5万内', body)
         self.assertFalse(any('📁' in b.text for row in kb.inline_keyboard for b in row))
 
     def test_correct_command_removed_from_bot(self):
