@@ -194,7 +194,7 @@ def _structured_dispatch_slip(raw: str, span) -> bool:
     return False
 
 
-def _relay_amount(text: str):
+def _parse_relay_amount(text: str):
     """Strict dispatch amount: reject negation/question/inquiry phrasing; require explicit dispatch
     keyword OR clean standalone amount / region+amount format."""
     raw = (text or '').strip()
@@ -280,13 +280,84 @@ def _location_phrase(text: str):
     return phrase
 
 
-def _relay_region(text: str):
+def _parse_relay_region(text: str):
     """Location shown as 地区：...: the cleaned multi-region / qualified location phrase when the
     message is purely location + amount, otherwise the first recognized region (structured slips)."""
     phrase = _location_phrase(text)
     if phrase:
         return phrase
     return _first_relay_region(text)
+
+
+# Numeric expressions whose parts must not be detached as separate short numbers.
+_COMPOUND_NUMBER_RE = re.compile(
+    r'\d+(?:\s*[-~～—–]\s*\d+(?:\.\d+)?(?:\s*万(?:以内|内)?)?)+'
+    r'|\d+(?:\.\d+)+(?:\s*万(?:以内|内)?)?'
+    r'|\d{1,3}(?:[,，]\d{3})+'
+    r'|\d+(?:[,，]\d+)+\s*万(?:以内|内)?'
+    r'|(?<!\d)[-−]\s*\d{1,4}(?!\d)'
+)
+
+
+def _dispatch_text_without_short_numbers(text: str) -> str:
+    """Ignore 1-4 digit numbers (age, birth year, etc.), preserving amount and range formats."""
+    raw = (text or '').strip()
+    if _B_PLUS_PREFIX_RE.match(raw):
+        return raw
+    amount, span = _extract_relay_amount(raw)
+    if not amount:
+        return raw
+    protected = [span]
+    protected.extend(m.span() for m in _RELAY_WAN.finditer(raw))
+    protected.extend(m.span() for m in _COMPOUND_NUMBER_RE.finditer(raw))
+    chars = list(raw)
+    for m in re.finditer(r'(?<!\d)\d{1,4}(?!\d)', raw):
+        start, end = m.span()
+        if any(start < b and end > a for a, b in protected):
+            continue
+        for left, right in (('（', '）'), ('(', ')'), ('【', '】'), ('[', ']')):
+            if start > 0 and end < len(raw) and raw[start - 1] == left and raw[end] == right:
+                start -= 1
+                end += 1
+                break
+        else:
+            # Remove separators on both sides of an ignored number only when needed for the region.
+            before, after = start, end
+            while before > 0 and raw[before - 1] in ' \t,，;；、/+':
+                before -= 1
+            while after < len(raw) and raw[after] in ' \t,，;；、/+':
+                after += 1
+            for i in range(before, start):
+                if not any(a <= i < b for a, b in protected):
+                    chars[i] = ' '
+            for i in range(end, after):
+                if not any(a <= i < b for a, b in protected):
+                    chars[i] = ' '
+        for i in range(start, end):
+            chars[i] = ' '
+    return ''.join(chars)
+
+
+def _dispatch_parse_input(text: str) -> str:
+    raw = (text or '').strip()
+    cleaned = _dispatch_text_without_short_numbers(raw)
+    if cleaned != raw and _parse_relay_amount(cleaned):
+        return cleaned
+    # Existing structured slips may use a 3-4 digit field as their slip marker.
+    return raw
+
+
+def _relay_amount(text: str):
+    raw = (text or '').strip()
+    if not raw or _DISPATCH_BLOCK_RE.search(raw):
+        return None
+    if not _B_PLUS_PREFIX_RE.match(raw) and len(re.findall(r'\d{5,}', raw)) >= 2:
+        return None
+    return _parse_relay_amount(_dispatch_parse_input(raw))
+
+
+def _relay_region(text: str):
+    return _parse_relay_region(_dispatch_parse_input(text) if (text or '').strip() else text)
 
 
 def _relay_text(text: str):
